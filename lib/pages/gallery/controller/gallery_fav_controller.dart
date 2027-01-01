@@ -1,4 +1,5 @@
 import 'package:eros_fe/common/controller/cache_controller.dart';
+import 'package:eros_fe/common/controller/localfav_controller.dart';
 import 'package:eros_fe/common/global.dart';
 import 'package:eros_fe/common/service/controller_tag_service.dart';
 import 'package:eros_fe/common/service/ehsetting_service.dart';
@@ -67,7 +68,7 @@ class GalleryFavController extends GetxController {
 
   final RxBool _localFav = false.obs;
 
-  bool get localFav => _pageState.localFav;
+  bool get localFav => _localFav.value;
 
   final RxString _favTitle = L10n.of(Get.context!).notFav.obs;
   String get favTitle => _favTitle.value;
@@ -84,12 +85,18 @@ class GalleryFavController extends GetxController {
     }
 
     try {
+      final String gid = _pageState.galleryProvider?.gid ?? '0';
+      // 本地成员资格唯一判据 = LocalFavController.loacalFavs 是否含该 gid
+      final bool inLocal = Get.find<LocalFavController>().contains(gid);
+      _localFav.value = inLocal;
       if (isRegItemController) {
         _itemController.setFavTitleAndFavcat(
-            favTitle: favTitle, favcat: favcat);
+            favTitle: favtitle, favcat: favcat);
+        _itemController.localFav = inLocal;
       }
-      _pageState.galleryProvider
-          ?.copyWith(favcat: favcat.oN, favTitle: favtitle.oN);
+      // 之前 copyWith 的返回值被丢弃 → provider 上的 localFav 没同步
+      _pageState.galleryProvider = _pageState.galleryProvider?.copyWith(
+          favcat: favcat.oN, favTitle: favtitle.oN, localFav: inLocal.oN);
     } catch (_) {}
   }
 

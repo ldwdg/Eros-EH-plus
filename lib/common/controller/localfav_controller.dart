@@ -9,6 +9,10 @@ import 'base_controller.dart';
 class LocalFavController extends ProfileController {
   RxList<GalleryProvider> loacalFavs = <GalleryProvider>[].obs;
 
+  /// 本地成员资格唯一判据：loacalFavs 中是否存在该 gid
+  bool contains(String gid) =>
+      loacalFavs.any((GalleryProvider element) => element.gid == gid);
+
   void addLocalFav(GalleryProvider? galleryProvider) {
     if (galleryProvider == null) {
       return;

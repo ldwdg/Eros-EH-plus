@@ -32,6 +32,19 @@ class FavController extends GetxController {
 
   final FavoriteSelectorController _favoriteSelectorController = Get.find();
 
+  /// 收藏计数调整：本地计数按真实列表长度；网络计数只在服务端确认后增减。
+  void _applyFavCounts(String newFavcat, String oriFavcat) {
+    if (newFavcat == 'l') {
+      // 本地收藏：不改网络分类计数；本地 = 列表长度
+      _favoriteSelectorController.syncLocalCount();
+      return;
+    }
+    if (oriFavcat.isNotEmpty && oriFavcat != 'l') {
+      _favoriteSelectorController.decrease(oriFavcat);
+    }
+    _favoriteSelectorController.increase(newFavcat);
+  }
+
   /// 本地收藏需要 GalleryProvider：优先列表项控制器；详情页可直接进入（无列表
   /// 控制器）时退回当前详情页的 provider。
   GalleryProvider? _localFavProviderForGid(String gid) {
@@ -385,10 +398,7 @@ class FavController extends GetxController {
       } catch (e) {
         rethrow;
       }
-      if (oriFavcat.isNotEmpty) {
-        _favoriteSelectorController.decrease(oriFavcat);
-      }
-      _favoriteSelectorController.increase(_favcat);
+      _applyFavCounts(_favcat, oriFavcat);
 
       return result;
     } else {
@@ -437,22 +447,29 @@ class FavController extends GetxController {
       }
       await galleryAddFavorite(gid, token, favcat: _lastFavcat, favnote: note);
     }
-    if (oriFavcat.isNotEmpty) {
-      _favoriteSelectorController.decrease(oriFavcat);
-    }
-    _favoriteSelectorController.increase(_lastFavcat);
+    _applyFavCounts(_lastFavcat, oriFavcat);
     return Favcat(favTitle: _favTitle, favId: _lastFavcat);
   }
 
   /// 删除收藏
   Future<void> delFav(String favcat, String gid, String token) async {
-    if (favcat.isNotEmpty && favcat != 'l') {
-      logger.t('取消网络收藏');
-      await galleryAddFavorite(gid, token);
-    } else {
+    final bool inLocal = _localFavController.contains(gid);
+    // 空分类但确有本地记录 → 按 l 处理；没有任何记录 → 安全退出
+    if (favcat.isEmpty) {
+      if (!inLocal) {
+        return;
+      }
+      favcat = 'l';
+    }
+    if (favcat == 'l') {
       logger.t('取消本地收藏');
       _localFavController.removeFavByGid(gid);
+      _favoriteSelectorController.syncLocalCount();
+    } else {
+      logger.t('取消网络收藏');
+      await galleryAddFavorite(gid, token);
+      _favoriteSelectorController.decrease(favcat);
+      // 同时存在本地记录时保留本地收藏（不隐式删除）
     }
-    _favoriteSelectorController.decrease(favcat);
   }
 }

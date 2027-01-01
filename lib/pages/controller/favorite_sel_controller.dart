@@ -57,6 +57,9 @@ class FavoriteSelectorController extends GetxController
 
   void increase(String favId) {
     final _index = _favcatList.indexWhere((element) => element.favId == favId);
+    if (_index < 0) {
+      return; // 找不到分类：安全退出
+    }
     final int _num = (_favcatList[_index].totNum ?? 0) + 1;
     _favcatList[_index] = _favcatList[_index].copyWith(totNum: _num.oN);
     logger.t(' $_num');
@@ -65,8 +68,22 @@ class FavoriteSelectorController extends GetxController
 
   void decrease(String favId) {
     final _index = _favcatList.indexWhere((element) => element.favId == favId);
+    if (_index < 0) {
+      return; // 找不到分类：安全退出（原 indexWhere -1 会 RangeError）
+    }
     final int _num = (_favcatList[_index].totNum ?? 1) - 1;
     _favcatList[_index] = _favcatList[_index].copyWith(totNum: _num.oN);
+    change(_favcatList, status: RxStatus.success());
+  }
+
+  /// 本地收藏计数 = 本地列表真实长度（重复添加/删除不会漂移）
+  void syncLocalCount() {
+    final int _index = _favcatList.indexWhere((element) => element.favId == 'l');
+    if (_index < 0) {
+      return;
+    }
+    _favcatList[_index] = _favcatList[_index]
+        .copyWith(totNum: _localFavController.loacalFavs.length.oN);
     change(_favcatList, status: RxStatus.success());
   }
 
