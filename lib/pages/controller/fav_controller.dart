@@ -38,6 +38,8 @@ class FavController extends GetxController {
   }
 
   int _favPopupLoadSeq = 0;
+  // 上次读取到的当前收藏分类 favId（用于按 favId 定位 picker 的初选 index）
+  String? _selectedFavId;
 
   Future<void> _getFavaddInfo(String gid, String token, int loadSeq) async {
     try {
@@ -50,8 +52,14 @@ class FavController extends GetxController {
         _favnoteController.text = favNote;
       }
       final selectFav = favAdd.selectFavcat;
-      final fav = int.tryParse(selectFav ?? '0') ?? 0;
-      if (_fixedExtentScrollController.hasClients) {
+      _selectedFavId = selectFav;
+      // 按 favId 在「过滤掉 a」后的列表里定位（与 picker 的条目一致）
+      final List<Favcat> _filtered = _favoriteSelectorController.favcatList
+          .where((element) => element.favId != 'a')
+          .toList();
+      final int fav = _filtered
+          .indexWhere((element) => element.favId == (selectFav ?? ''));
+      if (_fixedExtentScrollController.hasClients && fav >= 0) {
         _fixedExtentScrollController.animateToItem(
           fav,
           duration: const Duration(milliseconds: 300),
@@ -66,10 +74,17 @@ class FavController extends GetxController {
   /// 添加收藏 Picker 形式
   Future<Favcat?> _showAddFavPicker(
       BuildContext context, List<Favcat> favList) async {
-    int _favIndex = 2;
+    // 选项与取值必须用同一份「过滤掉 a」后的列表，不能用原 favList 的 index 取值
+    final List<Favcat> _favPickerFavList =
+        favList.where((value) => value.favId != 'a').toList();
+    int _favIndex = _favPickerFavList
+        .indexWhere((element) => element.favId == (_selectedFavId ?? ''));
+    if (_favIndex < 0) {
+      _favIndex = 0;
+    }
 
     final List<Widget> _favPickerList = List<Widget>.from(
-        favList.where((value) => value.favId != 'a').map((Favcat e) => Row(
+        _favPickerFavList.map((Favcat e) => Row(
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
@@ -133,7 +148,7 @@ class FavController extends GetxController {
               onPressed: () {
                 // 返回数据
                 Get.back(
-                    result: favList[_favIndex]
+                    result: _favPickerFavList[_favIndex]
                         .copyWith(note: _favnoteController.text.oN));
               },
             ),
@@ -243,10 +258,14 @@ class FavController extends GetxController {
     final List<Favcat> favList = _favoriteSelectorController.favcatList;
 
     if (oriFavcat.isNotEmpty) {
-      final _oriFav = int.tryParse(oriFavcat) ?? 0;
+      // 按 favId 定位（picker 列表已过滤掉 a，不能再用原始 index）
+      final List<Favcat> _filtered =
+          favList.where((element) => element.favId != 'a').toList();
+      final int _oriFav =
+          _filtered.indexWhere((element) => element.favId == oriFavcat);
       logger.d('_oriFav $_oriFav');
-      _fixedExtentScrollController =
-          FixedExtentScrollController(initialItem: _oriFav);
+      _fixedExtentScrollController = FixedExtentScrollController(
+          initialItem: _oriFav < 0 ? 0 : _oriFav);
     } else {
       _fixedExtentScrollController = FixedExtentScrollController();
     }
@@ -310,13 +329,20 @@ class FavController extends GetxController {
     String oriFavcat = '',
     String oriFavnote = '',
   }) async {
+    // 按 favId 定位标题（不能 int.parse：本地分类 'l' 不是数字）
+    final List<Favcat> _favcats = Global.profile.user.favcat ?? <Favcat>[];
+    final int _favIdx =
+        _favcats.indexWhere((element) => element.favId == _lastFavcat);
     final String _favTitle =
-        Global.profile.user.favcat?[int.parse(_lastFavcat)].favTitle ?? '...';
+        _favIdx >= 0 ? _favcats[_favIdx].favTitle : '...';
 
-    try {
+    if (_lastFavcat == 'l') {
+      // 本地收藏：走本地逻辑，不发网络变更
+      _localFavController.addLocalFav(
+          Get.find<GalleryItemController>(tag: gid).galleryProvider);
+      logger.d('addLocalFav');
+    } else {
       await galleryAddFavorite(gid, token, favcat: _lastFavcat, favnote: '');
-    } catch (e) {
-      rethrow;
     }
     if (oriFavcat.isNotEmpty) {
       _favoriteSelectorController.decrease(oriFavcat);

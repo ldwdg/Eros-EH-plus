@@ -35,17 +35,24 @@ class CronetDioAdapter implements HttpClientAdapter {
     options.headers.forEach((k, v) {
       if (v != null) request.headers[k] = '$v';
     });
+    request.followRedirects = options.followRedirects;
+    request.maxRedirects = options.maxRedirects;
 
-    if (options.data != null) {
+    // 优先使用 Dio 已编码好的请求字节流。
+    // dio 的 transformer 会按 content-type 先把表单/JSON 编码成字节并经
+    // requestStream 传入（options.data 仍是原始 Map）。此前这里对非 String 的
+    // options.data 再次 jsonEncode，导致 urlencoded 表单发成 JSON body，而
+    // content-type/content-length 仍按表单算 → 协议被破坏、站点返回 400。
+    if (requestStream != null) {
+      final bytes = await requestStream.expand((c) => c).toList();
+      request.bodyBytes = bytes;
+    } else if (options.data != null) {
       if (options.data is String) {
         request.body = options.data as String;
       } else {
         request.body = jsonEncode(options.data);
         request.headers.putIfAbsent('content-type', () => 'application/json');
       }
-    } else if (requestStream != null) {
-      final bytes = await requestStream.expand((c) => c).toList();
-      request.bodyBytes = bytes;
     }
 
     final streamed = await _sendWithCancel(
