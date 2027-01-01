@@ -1,4 +1,5 @@
 import 'package:eros_fe/common/controller/localfav_controller.dart';
+import 'package:eros_fe/common/controller/user_controller.dart';
 import 'package:eros_fe/common/global.dart';
 import 'package:eros_fe/common/service/ehsetting_service.dart';
 import 'package:eros_fe/common/service/theme_service.dart';
@@ -320,6 +321,11 @@ class FavController extends GetxController {
     _favnoteController.clear();
     final BuildContext context = Get.context!;
 
+    // 预读与提交之间校验账号：记录本次操作开始时的 memberId
+    final String? _memberIdAtStart = Get.isRegistered<UserController>()
+        ? Get.find<UserController>().user.value.memberId
+        : null;
+
     final List<Favcat> favList = _favoriteSelectorController.favcatList;
 
     if (oriFavcat.isNotEmpty) {
@@ -360,6 +366,13 @@ class FavController extends GetxController {
 
       final String _favcat = result.favId;
       final String _favTitle = result.favTitle;
+
+      // 预读与提交之间账号不能被切换（切换后不得写入旧账号的收藏）
+      if (Get.isRegistered<UserController>() &&
+          Get.find<UserController>().user.value.memberId != _memberIdAtStart) {
+        showToast('账号已切换，收藏未提交');
+        return null;
+      }
 
       // 备注保护：只有「用户编辑过（含主动清空）」或「可靠读到旧备注」才允许提交。
       String? _favnote;
@@ -413,6 +426,9 @@ class FavController extends GetxController {
     String oriFavcat = '',
     String oriFavnote = '',
   }) async {
+    final String? _memberIdAtStart = Get.isRegistered<UserController>()
+        ? Get.find<UserController>().user.value.memberId
+        : null;
     // 按 favId 定位标题（不能 int.parse：本地分类 'l' 不是数字）
     final List<Favcat> _favcats = Global.profile.user.favcat ?? <Favcat>[];
     final int _favIdx =
@@ -444,6 +460,11 @@ class FavController extends GetxController {
       if (note == null) {
         // 旧备注未知（读取失败 / 缺 favNote 字段）→ 不写，给可重试反馈
         throw const FavoriteMutationException(FavoriteMutationFailure.unconfirmed);
+      }
+      if (Get.isRegistered<UserController>() &&
+          Get.find<UserController>().user.value.memberId != _memberIdAtStart) {
+        throw const FavoriteMutationException(
+            FavoriteMutationFailure.accountChanged);
       }
       await galleryAddFavorite(gid, token, favcat: _lastFavcat, favnote: note);
     }
