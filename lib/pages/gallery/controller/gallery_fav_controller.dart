@@ -99,18 +99,18 @@ class GalleryFavController extends GetxController {
   Future<bool> _addToLastFavcat(String _lastFavcat) async {
     isLoading = true;
 
-    final String _favTitleFromProfile =
-        Global.profile.user.favcat![int.parse(_lastFavcat) + 1].favTitle;
-
     try {
-      await favController.addToLastFavcat(
+      // 直接用 addToLastFavcat 返回的 Favcat（含标题）：分类 'l' 不是数字，
+      // 不能再 int.parse(_lastFavcat)；本地收藏也不会发网络变更。
+      final result = await favController.addToLastFavcat(
         _pageState.galleryProvider?.gid ?? '0',
         _pageState.galleryProvider?.token ?? '',
         _lastFavcat,
       );
+      final String favTitle = result.favTitle;
       _pageState.galleryProvider = _pageState.galleryProvider
-          ?.copyWith(favcat: _lastFavcat.oN, favTitle: _favTitleFromProfile.oN);
-      setFav(_lastFavcat, _favTitleFromProfile);
+          ?.copyWith(favcat: _lastFavcat.oN, favTitle: favTitle.oN);
+      setFav(_lastFavcat, favTitle);
       _removeGalleryCache();
       return true;
     } catch (e) {
