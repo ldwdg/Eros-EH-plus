@@ -129,7 +129,7 @@ class GalleryItemController extends GetxController {
   }
 
   set localFav(bool value) {
-    galleryProvider = galleryProvider.copyWith(localFav: localFav.oN);
+    galleryProvider = galleryProvider.copyWith(localFav: value.oN);
     update();
   }
 

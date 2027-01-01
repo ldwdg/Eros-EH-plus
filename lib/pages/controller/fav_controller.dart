@@ -6,8 +6,10 @@ import 'package:eros_fe/const/theme_colors.dart';
 import 'package:eros_fe/extension.dart';
 import 'package:eros_fe/generated/l10n.dart';
 import 'package:eros_fe/models/favcat.dart';
+import 'package:eros_fe/models/gallery_provider.dart';
 import 'package:eros_fe/network/request.dart';
 import 'package:eros_fe/pages/gallery/view/gallery_favcat.dart';
+import 'package:eros_fe/pages/gallery/controller/gallery_page_controller.dart';
 import 'package:eros_fe/pages/item/controller/galleryitem_controller.dart';
 import 'package:eros_fe/utils/logger.dart';
 import 'package:eros_fe/utils/toast.dart';
@@ -28,6 +30,18 @@ class FavController extends GetxController {
 
   final FavoriteSelectorController _favoriteSelectorController = Get.find();
 
+  /// 本地收藏需要 GalleryProvider：优先列表项控制器；详情页可直接进入（无列表
+  /// 控制器）时退回当前详情页的 provider。
+  GalleryProvider? _localFavProviderForGid(String gid) {
+    if (Get.isRegistered<GalleryItemController>(tag: gid)) {
+      return Get.find<GalleryItemController>(tag: gid).galleryProvider;
+    }
+    if (Get.isRegistered<GalleryPageController>(tag: gid)) {
+      return Get.find<GalleryPageController>(tag: gid).gState.galleryProvider;
+    }
+    return null;
+  }
+
   Future<Favcat?> showFavListDialog(
     BuildContext context,
     List<Favcat> favList,
@@ -38,8 +52,9 @@ class FavController extends GetxController {
   }
 
   int _favPopupLoadSeq = 0;
-  // 上次读取到的当前收藏分类 favId（用于按 favId 定位 picker 的初选 index）
-  String? _selectedFavId;
+  // 本次收藏弹窗的状态（不跨弹窗保留）
+  bool _favPickerUserScrolled = false;
+  bool _favPickerProgrammaticScroll = false;
 
   Future<void> _getFavaddInfo(String gid, String token, int loadSeq) async {
     try {
@@ -52,19 +67,26 @@ class FavController extends GetxController {
         _favnoteController.text = favNote;
       }
       final selectFav = favAdd.selectFavcat;
-      _selectedFavId = selectFav;
       // 按 favId 在「过滤掉 a」后的列表里定位（与 picker 的条目一致）
       final List<Favcat> _filtered = _favoriteSelectorController.favcatList
           .where((element) => element.favId != 'a')
           .toList();
       final int fav = _filtered
           .indexWhere((element) => element.favId == (selectFav ?? ''));
-      if (_fixedExtentScrollController.hasClients && fav >= 0) {
-        _fixedExtentScrollController.animateToItem(
-          fav,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.ease,
-        );
+      // 用户已经手动滚动过 → 迟到的网络结果不能再移动滚轮
+      if (_fixedExtentScrollController.hasClients &&
+          fav >= 0 &&
+          !_favPickerUserScrolled) {
+        _favPickerProgrammaticScroll = true;
+        try {
+          await _fixedExtentScrollController.animateToItem(
+            fav,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.ease,
+          );
+        } finally {
+          _favPickerProgrammaticScroll = false;
+        }
       }
     } catch (e) {
       logger.w('load favorite popup failed: $e');
@@ -77,11 +99,13 @@ class FavController extends GetxController {
     // 选项与取值必须用同一份「过滤掉 a」后的列表，不能用原 favList 的 index 取值
     final List<Favcat> _favPickerFavList =
         favList.where((value) => value.favId != 'a').toList();
-    int _favIndex = _favPickerFavList
-        .indexWhere((element) => element.favId == (_selectedFavId ?? ''));
-    if (_favIndex < 0) {
-      _favIndex = 0;
-    }
+    // 本次弹窗的初始索引 = 本次 scrollController 的 initialItem（由本次 oriFavcat 决定）。
+    // 不能沿用上一次弹窗残留的状态。
+    _favPickerUserScrolled = false;
+    _favPickerProgrammaticScroll = false;
+    final int _initialIndex = (_fixedExtentScrollController.initialItem ?? 0)
+        .clamp(0, _favPickerFavList.isEmpty ? 0 : _favPickerFavList.length - 1);
+    int _favIndex = _initialIndex;
 
     final List<Widget> _favPickerList = List<Widget>.from(
         _favPickerFavList.map((Favcat e) => Row(
@@ -121,6 +145,9 @@ class FavController extends GetxController {
                     itemExtent: 30,
                     onSelectedItemChanged: (int index) {
                       _favIndex = index;
+                      if (!_favPickerProgrammaticScroll) {
+                        _favPickerUserScrolled = true;
+                      }
                     },
                     children: _favPickerList,
                   ),
@@ -146,9 +173,16 @@ class FavController extends GetxController {
             CupertinoDialogAction(
               child: Text(L10n.of(context).ok),
               onPressed: () {
-                // 返回数据
+                // 从本次滚轮读取实际选中项；未挂载时回退到本次初始索引
+                final int index = _fixedExtentScrollController.hasClients
+                    ? _fixedExtentScrollController.selectedItem
+                    : _favIndex;
+                final int safeIndex =
+                    (index >= 0 && index < _favPickerFavList.length)
+                        ? index
+                        : _initialIndex;
                 Get.back(
-                    result: _favPickerFavList[_favIndex]
+                    result: _favPickerFavList[safeIndex]
                         .copyWith(note: _favnoteController.text.oN));
               },
             ),
@@ -302,10 +336,11 @@ class FavController extends GetxController {
             favnote: _favnote,
           );
         } else {
-          // _localFavController.addLocalFav(_pageController.galleryProvider);
-          // todo
-          _localFavController.addLocalFav(
-              Get.find<GalleryItemController>(tag: gid).galleryProvider);
+          final GalleryProvider? localProvider = _localFavProviderForGid(gid);
+          if (localProvider == null) {
+            throw StateError('gallery provider not found: $gid');
+          }
+          _localFavController.addLocalFav(localProvider);
           logger.d('addLocalFav');
         }
       } catch (e) {
@@ -337,9 +372,12 @@ class FavController extends GetxController {
         _favIdx >= 0 ? _favcats[_favIdx].favTitle : '...';
 
     if (_lastFavcat == 'l') {
-      // 本地收藏：走本地逻辑，不发网络变更
-      _localFavController.addLocalFav(
-          Get.find<GalleryItemController>(tag: gid).galleryProvider);
+      // 本地收藏：走本地逻辑，不发网络变更（无列表控制器时用详情页 provider）
+      final GalleryProvider? localProvider = _localFavProviderForGid(gid);
+      if (localProvider == null) {
+        throw StateError('gallery provider not found: $gid');
+      }
+      _localFavController.addLocalFav(localProvider);
       logger.d('addLocalFav');
     } else {
       await galleryAddFavorite(gid, token, favcat: _lastFavcat, favnote: '');
