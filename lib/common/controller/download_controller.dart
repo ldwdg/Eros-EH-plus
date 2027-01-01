@@ -1102,6 +1102,13 @@ class DownloadController extends GetxController {
             return;
           }
 
+          // await 之后再次校验：本轮可能已被取消/被新轮替换（D2 轮次隔离）
+          if (cancelToken.isCancelled ||
+              !identical(dState.cancelTokenMap[galleryTask.gid], cancelToken)) {
+            logger.t('取图信息后本轮已取消/被替换，不进入下载: gid=${galleryTask.gid}, ser=$itemSer');
+            return;
+          }
+
           logger.t(
               '开始下载图片: gid=${galleryTask.gid}, ser=$itemSer, attempt=$attempt, imageUrl=${preImage.imageUrl}');
           await imageProcessor.downloadImageFlow(

@@ -129,7 +129,7 @@ class DownloadTaskManager {
     Function? addGalleryTaskCallback,
   }) async {
     logger.d('开始重启任务: gid=$gid');
-    isarHelper.removeImageTask(gid);
+    await isarHelper.removeImageTask(gid);
 
     final GalleryTask? galleryTask =
         await isarHelper.findGalleryTaskByGidIsolate(gid);
@@ -254,8 +254,9 @@ class DownloadTaskManager {
     }
 
     // 删除数据库记录
-    isarHelper.removeImageTask(task.gid);
-    isarHelper.removeGalleryTask(task.gid);
+    await isarHelper.removeImageTask(task.gid);
+    await isarHelper.removeGalleryTask(task.gid);
+    dState.writeFailedTokens.remove(task.gid);
   }
 
   // 初始化任务列表
