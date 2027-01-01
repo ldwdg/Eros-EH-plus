@@ -33,6 +33,15 @@ enum ProfileOpType {
 }
 
 // ignore: avoid_classes_with_only_static_members
+/// 缓存已命中但「写目标文件」失败（SAF 返回 null / 写文件异常）：
+/// 必须与「缓存未命中」区分开，不能当作未命中转网络下载。
+class CacheWriteException implements Exception {
+  CacheWriteException(this.message);
+  final String message;
+  @override
+  String toString() => 'CacheWriteException: $message';
+}
+
 class Api {
   static PersistCookieJar? _cookieJar;
 
@@ -450,7 +459,7 @@ class Api {
       logger.d('save to content:// result ${result?.uri}');
       if (result == null) {
         logger.w('SAF cache write failed: $fileName');
-        return null;
+        throw CacheWriteException('SAF cache write failed: $fileName');
       }
       return fileName;
     } else {
@@ -458,7 +467,11 @@ class Api {
       final toFilePath = path.join(parentPath, fileName);
       final toFile = File(toFilePath);
       // write file
-      await toFile.writeAsBytes(bytes);
+      try {
+        await toFile.writeAsBytes(bytes);
+      } catch (e) {
+        throw CacheWriteException('cache write failed: $e');
+      }
       return toFilePath;
     }
   }

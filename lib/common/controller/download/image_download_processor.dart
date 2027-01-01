@@ -376,19 +376,29 @@ class ImageDownloadProcessor {
     ProgressCallback? progressCallback,
   }) async {
     // 根据url读取缓存 存在的话直接将缓存写文件
+    String? cachedFilePath;
     try {
-      final filePath = await Api.saveImageFromExtendedCache(
+      cachedFilePath = await Api.saveImageFromExtendedCache(
         imageUrl: url,
         parentPath: parentPath,
         fileNameWithoutExtension: fileNameWithoutExtension,
       );
-      if (filePath != null) {
-        logger.d('从缓存读取文件 $filePath');
-        await onDownloadCompleteWithFileName?.call(path.basename(filePath));
-        return;
-      }
+    } on CacheWriteException {
+      // 写目标文件/SAF 失败：不能当「缓存未命中」转网络下载
+      rethrow;
     } catch (e) {
+      // 仅读取缓存的可回退错误
       logger.e('$e');
+    }
+    if (cachedFilePath != null) {
+      logger.d('从缓存读取文件 $cachedFilePath');
+      // 完成回调（写库等）失败也必须向上报告，不能转网络重下
+      try {
+        await onDownloadCompleteWithFileName?.call(path.basename(cachedFilePath));
+      } catch (e, st) {
+        throw DownloadCompletionException(e, st);
+      }
+      return;
     }
 
     // 缓存不存在的话下载
