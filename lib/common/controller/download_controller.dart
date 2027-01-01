@@ -759,27 +759,57 @@ class DownloadController extends GetxController {
         completeSerList.isNotEmpty ? completeSerList.reduce(max) : 0;
     logger.d('最大已完成序号: gid=${galleryTask.gid}, maxCompleteSer=$maxCompleteSer');
 
-    // 信号量并发控制（代替 executor）
+    // 信号量并发控制（FIFO；释放时若有等待者，把许可直接移交队首，占用数不变）
     int activeDownload = 0;
-    final List<Completer<void>> downloadWaiters = <Completer<void>>[];
-
-    Future<void> acquireSlot() async {
-      if (activeDownload < ehSettingService.multiDownload) {
-        activeDownload++;
-        return;
-      }
-      final Completer<void> completer = Completer<void>();
-      downloadWaiters.add(completer);
-      await completer.future;
-      activeDownload++;
-    }
+    final List<Completer<bool>> downloadWaiters = <Completer<bool>>[];
 
     void releaseSlot() {
-      activeDownload--;
-      if (downloadWaiters.isNotEmpty) {
-        downloadWaiters.removeAt(0).complete();
+      while (downloadWaiters.isNotEmpty) {
+        final Completer<bool> waiter = downloadWaiters.removeAt(0);
+        if (!waiter.isCompleted) {
+          waiter.complete(true); // 直接移交：activeDownload 不变
+          return;
+        }
+      }
+      if (activeDownload > 0) {
+        activeDownload--;
+      } else {
+        assert(false, 'releaseSlot called more times than acquireSlot');
       }
     }
+
+    Future<bool> acquireSlot() async {
+      if (cancelToken.isCancelled) {
+        return false;
+      }
+      if (activeDownload < ehSettingService.multiDownload) {
+        activeDownload++;
+        return true;
+      }
+      final Completer<bool> completer = Completer<bool>();
+      downloadWaiters.add(completer);
+      final bool granted = await completer.future;
+      if (!granted) {
+        return false; // 取消唤醒
+      }
+      // 许可已由 releaseSlot 直接移交（activeDownload 不变）；若交接后已取消 → 归还
+      if (cancelToken.isCancelled) {
+        releaseSlot();
+        return false;
+      }
+      return true;
+    }
+
+    void cancelSlotWaiters() {
+      for (final Completer<bool> waiter in downloadWaiters) {
+        if (!waiter.isCompleted) {
+          waiter.complete(false);
+        }
+      }
+      downloadWaiters.clear();
+    }
+
+    cancelToken.whenCancel.then((_) => cancelSlotWaiters());
 
     // 循环进行下载图片
     logger.d('开始循环下载: gid=${galleryTask.gid}, 文件总数=${galleryTask.fileCount}');
@@ -790,7 +820,8 @@ class DownloadController extends GetxController {
     int pendingInRun = 1;
     void releasePending() {
       pendingInRun--;
-      if (pendingInRun <= 0) {
+      assert(pendingInRun >= 0, 'pendingInRun 重复释放');
+      if (pendingInRun == 0) {
         _onImageRunDrained(galleryTask.gid, cancelToken);
       }
     }
@@ -871,122 +902,6 @@ class DownloadController extends GetxController {
     }
   }
 
-  /// 是否是图片节点层面的连接错误（换一个节点通常就能解决）
-  Future<void> _downloadImageWithRetry({
-    required GalleryTask galleryTask,
-    required int itemSer,
-    required GalleryImageTask? oriImageTask,
-    required int groupCount,
-    required int maxCompleteSer,
-    required String downloadParentPath,
-    required CancelToken cancelToken,
-  }) async {
-    logger.d('开始处理图片任务: gid=${galleryTask.gid}, ser=$itemSer');
-    final int maxSer = galleryTask.fileCount + 1;
-    final bool firstReDownload = itemSer > 1 && itemSer < maxCompleteSer + 2;
-
-    // 单张图片失败时就地重试（退避等待），不再依赖整本画廊暂停/恢复
-    for (int attempt = 0;; attempt++) {
-      try {
-        final GalleryImage? preImage =
-            await imageProcessor.checkAndGetImageList(
-          galleryTask.gid,
-          itemSer,
-          galleryTask.fileCount,
-          groupCount,
-          galleryTask.url,
-          cancelToken: cancelToken,
-          addAllImagesCallback: _addAllImages,
-          getImageObjCallback: _getImageObj,
-        );
-
-        if (preImage == null) {
-          logger.e('获取图片信息失败: gid=${galleryTask.gid}, ser=$itemSer');
-          return;
-        }
-
-        logger.t(
-            '开始下载图片: gid=${galleryTask.gid}, ser=$itemSer, attempt=$attempt, imageUrl=${preImage.imageUrl}');
-        await imageProcessor.downloadImageFlow(
-          preImage,
-          oriImageTask,
-          galleryTask.gid,
-          downloadParentPath,
-          maxSer,
-          showKey: dState.showKeyMap[galleryTask.gid],
-          downloadOrigImage: galleryTask.downloadOrigImage ?? false,
-          cancelToken: cancelToken,
-          // 重试时强制重新解析图片地址，多次失败后会自动换源
-          reDownload: attempt > 0 || firstReDownload,
-          onDownloadCompleteWithFileName: (String fileName) =>
-              _onDownloadComplete(
-            fileName,
-            galleryTask.gid,
-            itemSer,
-          ),
-          putImageTaskCallback: _putImageTask,
-        );
-        logger.t('下载图片完成: gid=${galleryTask.gid}, ser=$itemSer');
-        return;
-      } catch (e) {
-        if (cancelToken.isCancelled ||
-            e is CancelException ||
-            (e is DioException && CancelToken.isCancel(e))) {
-          logger.t('下载图片取消: gid=${galleryTask.gid}, ser=$itemSer');
-          return;
-        }
-
-        if (e is DownloadCompletionException) {
-          // 已下载校验通过后的写库/SAF 失败：明确失败，不再换源重下
-          logger.e('图片完成回写失败: gid=${galleryTask.gid}, ser=$itemSer, ${e.cause}');
-          _updateErrInfo(galleryTask.gid, '写入失败: ${e.cause}');
-          return;
-        }
-
-        // 单次失败只记警告，重试次数用尽时才记错误
-        logger.w(
-            '下载图片失败: gid=${galleryTask.gid}, ser=$itemSer, attempt=$attempt, error=$e');
-
-        if ((e is EhError && e.type == EhErrorType.image509) ||
-            e is Image509Exception) {
-          show509Toast();
-          _galleryTaskPausedAll();
-          dState.executor.close();
-          resetConcurrency();
-          _updateErrInfo(galleryTask.gid, '509');
-          rethrow;
-        }
-
-        if (e is BadRequestException && e.code == 429) {
-          show429Toast();
-          _galleryTaskPausedAll();
-          dState.executor.close();
-          resetConcurrency();
-          _updateErrInfo(galleryTask.gid, '429');
-          rethrow;
-        }
-
-        if (attempt >= kMaxImageRetries) {
-          logger.e(
-              '图片重试次数用尽: gid=${galleryTask.gid}, ser=$itemSer, attempts=${attempt + 1}, error=$e');
-          return;
-        }
-
-        // 图片节点连不上（握手失败、连接被重置、超时）时，等待没有意义，立即换源；
-        // 其他错误按 2、4、8、16 秒退避
-        final delay = _isNodeConnectionError(e)
-            ? kNodeErrorRetryDelay
-            : kImageRetryBaseDelay * (1 << attempt);
-        logger.w(
-            '${delay.inMilliseconds}ms 后重试: gid=${galleryTask.gid}, ser=$itemSer, attempt=${attempt + 1}/$kMaxImageRetries');
-        await Future<void>.delayed(delay);
-        if (cancelToken.isCancelled) {
-          return;
-        }
-      }
-    }
-  }
-
   bool _isNodeConnectionError(Object e) {
     if (e is DioException) {
       switch (e.type) {
@@ -1045,8 +960,8 @@ class DownloadController extends GetxController {
     });
   }
 
-  // 抽出的图片处理任务，使用信号量并发控制
-  /// 图片任务入口：信号量并发（fork 的独立并发控制）+ 上游的单图重试/换源逻辑
+  /// 单张图片任务：每次「实际尝试」单独取槽（取图信息 + 传输 + 收尾），
+  /// 退避在槽外（不占 activeTaskCounts），退避后重新排队取槽。
   Future<void> _processImageTask({
     required GalleryTask galleryTask,
     required int itemSer,
@@ -1055,31 +970,151 @@ class DownloadController extends GetxController {
     required int groupCount,
     required String downloadParentPath,
     required int maxCompleteSer,
-    required Future<void> Function() acquireSlot,
+    required Future<bool> Function() acquireSlot,
     required void Function() releaseSlot,
   }) async {
-    await acquireSlot();
-    dState.activeTaskCounts[galleryTask.gid] =
-        (dState.activeTaskCounts[galleryTask.gid] ?? 0) + 1;
-    try {
-      await _downloadImageWithRetry(
-        galleryTask: galleryTask,
-        itemSer: itemSer,
-        oriImageTask: oriImageTask,
-        groupCount: groupCount,
-        maxCompleteSer: maxCompleteSer,
-        downloadParentPath: downloadParentPath,
-        cancelToken: cancelToken,
-      );
-    } finally {
-      final int remaining =
-          (dState.activeTaskCounts[galleryTask.gid] ?? 1) - 1;
-      if (remaining <= 0) {
-        dState.activeTaskCounts.remove(galleryTask.gid);
-      } else {
-        dState.activeTaskCounts[galleryTask.gid] = remaining;
+    logger.d('开始处理图片任务: gid=${galleryTask.gid}, ser=$itemSer');
+    final int maxSer = galleryTask.fileCount + 1;
+    final bool firstReDownload = itemSer > 1 && itemSer < maxCompleteSer + 2;
+
+    for (int attempt = 0;; attempt++) {
+      final bool gotSlot = await acquireSlot();
+      if (!gotSlot) {
+        logger.t('等待槽位时取消: gid=${galleryTask.gid}, ser=$itemSer');
+        return;
       }
-      releaseSlot();
+      Duration? retryDelay;
+      try {
+        if (cancelToken.isCancelled) {
+          return;
+        }
+        dState.activeTaskCounts[galleryTask.gid] =
+            (dState.activeTaskCounts[galleryTask.gid] ?? 0) + 1;
+        try {
+          final GalleryImage? preImage =
+              await imageProcessor.checkAndGetImageList(
+            galleryTask.gid,
+            itemSer,
+            galleryTask.fileCount,
+            groupCount,
+            galleryTask.url,
+            cancelToken: cancelToken,
+            addAllImagesCallback: _addAllImages,
+            getImageObjCallback: _getImageObj,
+          );
+
+          if (preImage == null) {
+            logger.e('获取图片信息失败: gid=${galleryTask.gid}, ser=$itemSer');
+            return;
+          }
+
+          logger.t(
+              '开始下载图片: gid=${galleryTask.gid}, ser=$itemSer, attempt=$attempt, imageUrl=${preImage.imageUrl}');
+          await imageProcessor.downloadImageFlow(
+            preImage,
+            oriImageTask,
+            galleryTask.gid,
+            downloadParentPath,
+            maxSer,
+            showKey: dState.showKeyMap[galleryTask.gid],
+            downloadOrigImage: galleryTask.downloadOrigImage ?? false,
+            cancelToken: cancelToken,
+            // 重试时强制重新解析图片地址，多次失败后会自动换源
+            reDownload: attempt > 0 || firstReDownload,
+            onDownloadCompleteWithFileName: (String fileName) =>
+                _onDownloadComplete(
+              fileName,
+              galleryTask.gid,
+              itemSer,
+            ),
+            putImageTaskCallback: _putImageTask,
+          );
+          logger.t('下载图片完成: gid=${galleryTask.gid}, ser=$itemSer');
+          return;
+        } finally {
+          final int remaining =
+              (dState.activeTaskCounts[galleryTask.gid] ?? 1) - 1;
+          if (remaining <= 0) {
+            dState.activeTaskCounts.remove(galleryTask.gid);
+          } else {
+            dState.activeTaskCounts[galleryTask.gid] = remaining;
+          }
+        }
+      } catch (e) {
+        if (cancelToken.isCancelled ||
+            e is CancelException ||
+            (e is DioException && CancelToken.isCancel(e))) {
+          logger.t('下载图片取消: gid=${galleryTask.gid}, ser=$itemSer');
+          return;
+        }
+
+        if (e is DownloadCompletionException) {
+          // 已下载校验通过后的写库/SAF 失败：明确失败，不再换源重下
+          logger.e('图片完成回写失败: gid=${galleryTask.gid}, ser=$itemSer, ${e.cause}');
+          _updateErrInfo(galleryTask.gid, '写入失败: ${e.cause}');
+          return;
+        }
+
+        // 单次失败只记警告，重试次数用尽时才记错误
+        logger.w(
+            '下载图片失败: gid=${galleryTask.gid}, ser=$itemSer, attempt=$attempt, error=$e');
+
+        if ((e is EhError && e.type == EhErrorType.image509) ||
+            e is Image509Exception) {
+          show509Toast();
+          _galleryTaskPausedAll();
+          dState.executor.close();
+          resetConcurrency();
+          _updateErrInfo(galleryTask.gid, '509');
+          return; // 不向无人监听的 Future 重抛
+        }
+
+        if (e is BadRequestException && e.code == 429) {
+          show429Toast();
+          _galleryTaskPausedAll();
+          dState.executor.close();
+          resetConcurrency();
+          _updateErrInfo(galleryTask.gid, '429');
+          return;
+        }
+
+        if (attempt >= kMaxImageRetries) {
+          logger.e(
+              '图片重试次数用尽: gid=${galleryTask.gid}, ser=$itemSer, attempts=${attempt + 1}, error=$e');
+          return;
+        }
+
+        // 图片节点连不上（握手失败、连接被重置、超时）时，等待没有意义，立即换源；
+        // 其他错误按 2、4、8、16 秒退避
+        final delay = _isNodeConnectionError(e)
+            ? kNodeErrorRetryDelay
+            : kImageRetryBaseDelay * (1 << attempt);
+        logger.w(
+            '${delay.inMilliseconds}ms 后重试: gid=${galleryTask.gid}, ser=$itemSer, attempt=${attempt + 1}/$kMaxImageRetries');
+        retryDelay = delay;
+      } finally {
+        releaseSlot();
+      }
+
+      if (retryDelay == null) {
+        return;
+      }
+      // 槽外退避：不占 activeTaskCounts；等待可被取消唤醒
+      if (cancelToken.isCancelled) {
+        return;
+      }
+      final Completer<void> wake = Completer<void>();
+      final Timer timer = Timer(retryDelay, () {
+        if (!wake.isCompleted) wake.complete();
+      });
+      cancelToken.whenCancel.then((_) {
+        if (!wake.isCompleted) wake.complete();
+      });
+      await wake.future;
+      timer.cancel();
+      if (cancelToken.isCancelled) {
+        return;
+      }
     }
   }
 
