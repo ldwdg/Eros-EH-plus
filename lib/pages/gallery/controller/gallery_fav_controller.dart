@@ -166,14 +166,22 @@ class GalleryFavController extends GetxController {
         final _favcatFromRult = result.favId;
         // final _favnoteFromRult = result.note ?? '';
         final _favTitleFromRult = result.favTitle;
-        _favTitle.value = _favTitleFromRult;
-        _favcat.value = _favcatFromRult;
+        final String _prevFavcat = favcat;
+        if (_favcatFromRult == 'l' &&
+            _prevFavcat.isNotEmpty &&
+            _prevFavcat != 'l') {
+          // 网络 + 本地并存：优先显示网络分类（local 成员资格由 setFav 内 contains 同步为 true）
+          setFav(_prevFavcat, favTitle);
+        } else {
+          _favTitle.value = _favTitleFromRult;
+          _favcat.value = _favcatFromRult;
 
-        _pageState.galleryProvider = _pageState.galleryProvider?.copyWith(
-            favcat: _favcatFromRult.oN, favTitle: _favTitleFromRult.oN);
-        logger
-            .d('after _showAddFavDialog ${_pageState.galleryProvider?.favcat}');
-        setFav(favcat, favTitle);
+          _pageState.galleryProvider = _pageState.galleryProvider?.copyWith(
+              favcat: _favcatFromRult.oN, favTitle: _favTitleFromRult.oN);
+          logger
+              .d('after _showAddFavDialog ${_pageState.galleryProvider?.favcat}');
+          setFav(favcat, favTitle);
+        }
         _removeGalleryCache();
       }
     } catch (e) {
@@ -193,11 +201,24 @@ class GalleryFavController extends GetxController {
         _pageState.galleryProvider?.token ?? '',
       );
       _removeGalleryCache();
-      _favTitle.value = '';
-      _favcat.value = '';
-      _pageState.galleryProvider =
-          _pageState.galleryProvider?.copyWith(favcat: ''.oN, favTitle: ''.oN);
-      setFav(favcat, favTitle);
+      final String _gid = _pageState.galleryProvider?.gid ?? '0';
+      final bool _stillLocal =
+          Get.find<LocalFavController>().contains(_gid);
+      if (_stillLocal) {
+        // 删网络成功后仍保留本地收藏：显示本地分类/标题
+        final String localTitle = L10n.of(Get.context!).local_favorite;
+        _favTitle.value = localTitle;
+        _favcat.value = 'l';
+        _pageState.galleryProvider = _pageState.galleryProvider
+            ?.copyWith(favcat: 'l'.oN, favTitle: localTitle.oN);
+        setFav('l', localTitle);
+      } else {
+        _favTitle.value = '';
+        _favcat.value = '';
+        _pageState.galleryProvider =
+            _pageState.galleryProvider?.copyWith(favcat: ''.oN, favTitle: ''.oN);
+        setFav(favcat, favTitle);
+      }
     } catch (e) {
       showToast(favoriteMutationMessage(e));
     } finally {
