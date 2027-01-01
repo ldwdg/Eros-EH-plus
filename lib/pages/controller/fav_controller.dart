@@ -5,8 +5,10 @@ import 'package:eros_fe/common/service/theme_service.dart';
 import 'package:eros_fe/const/theme_colors.dart';
 import 'package:eros_fe/extension.dart';
 import 'package:eros_fe/generated/l10n.dart';
+import 'package:eros_fe/models/fav_add.dart';
 import 'package:eros_fe/models/favcat.dart';
 import 'package:eros_fe/models/gallery_provider.dart';
+import 'package:eros_fe/network/favorite_mutation.dart';
 import 'package:eros_fe/network/request.dart';
 import 'package:eros_fe/pages/gallery/view/gallery_favcat.dart';
 import 'package:eros_fe/pages/gallery/controller/gallery_page_controller.dart';
@@ -56,15 +58,27 @@ class FavController extends GetxController {
   bool _favPickerUserScrolled = false;
   bool _favPickerProgrammaticScroll = false;
 
-  Future<void> _getFavaddInfo(String gid, String token, int loadSeq) async {
+  // 备注保护：本次弹窗预读状态 + 用户是否手动编辑过
+  bool _favNoteKnown = false; // 已可靠读到 favNote（可能是空串）
+  bool _favNoteEdited = false; // 用户在本弹窗手动输入过（含清空）
+  String _favNoteLoaded = '';
+  Future<FavAdd?>? _favInfoFuture;
+
+  Future<FavAdd?> _getFavaddInfo(String gid, String token, int loadSeq) async {
     try {
       final favAdd = await galleryGetFavorite(gid, token);
       if (loadSeq != _favPopupLoadSeq) {
-        return;
+        // 弹窗已关闭/已开新弹窗：不再刷新控件；结果仍返回给已确认的提交读取
+        return favAdd;
       }
-      final favNote = favAdd.favNote ?? '';
-      if (_favnoteController.text.isEmpty) {
-        _favnoteController.text = favNote;
+      final String? favNote = favAdd.favNote;
+      if (favNote != null) {
+        // null = 缺失字段（未知）；空串 = 明确读到空备注。
+        _favNoteKnown = true;
+        _favNoteLoaded = favNote;
+        if (!_favNoteEdited) {
+          _favnoteController.text = favNote;
+        }
       }
       final selectFav = favAdd.selectFavcat;
       // 按 favId 在「过滤掉 a」后的列表里定位（与 picker 的条目一致）
@@ -88,8 +102,10 @@ class FavController extends GetxController {
           _favPickerProgrammaticScroll = false;
         }
       }
+      return favAdd;
     } catch (e) {
       logger.w('load favorite popup failed: $e');
+      return null;
     }
   }
 
@@ -103,7 +119,7 @@ class FavController extends GetxController {
     // 不能沿用上一次弹窗残留的状态。
     _favPickerUserScrolled = false;
     _favPickerProgrammaticScroll = false;
-    final int _initialIndex = (_fixedExtentScrollController.initialItem ?? 0)
+    final int _initialIndex = _fixedExtentScrollController.initialItem
         .clamp(0, _favPickerFavList.isEmpty ? 0 : _favPickerFavList.length - 1);
     int _favIndex = _initialIndex;
 
@@ -154,6 +170,7 @@ class FavController extends GetxController {
                 ),
                 CupertinoTextField(
                   controller: _favnoteController,
+                  onChanged: (_) => _favNoteEdited = true,
                   maxLines: null,
                   decoration: BoxDecoration(
                     color: ehTheme.favnoteTextFieldBackgroundColor,
@@ -231,6 +248,7 @@ class FavController extends GetxController {
                 ..._favcatList,
                 CupertinoTextField(
                   controller: _favnoteController,
+                  onChanged: (_) => _favNoteEdited = true,
                   maxLines: null,
                   decoration: BoxDecoration(
                     color: ehTheme.favnoteTextFieldBackgroundColor,
@@ -305,8 +323,11 @@ class FavController extends GetxController {
     }
 
     // 异步获取原note信息等
+    _favNoteKnown = false;
+    _favNoteEdited = false;
+    _favNoteLoaded = '';
     final loadSeq = ++_favPopupLoadSeq;
-    _getFavaddInfo(gid, token, loadSeq);
+    _favInfoFuture = _getFavaddInfo(gid, token, loadSeq);
 
     // diaolog 获取选择结果
     Favcat? result;
@@ -325,8 +346,26 @@ class FavController extends GetxController {
       logger.t('add fav $result');
 
       final String _favcat = result.favId;
-      final String _favnote = result.note ?? '';
       final String _favTitle = result.favTitle;
+
+      // 备注保护：只有「用户编辑过（含主动清空）」或「可靠读到旧备注」才允许提交。
+      String? _favnote;
+      if (_favcat == 'l') {
+        _favnote = ''; // 本地分类：不用备注、不等待网络预读
+      } else if (_favNoteEdited) {
+        _favnote = result.note ?? '';
+      } else if (_favNoteKnown) {
+        _favnote = _favNoteLoaded;
+      } else {
+        // 未编辑且旧备注未知 → 等本次预读的 Future（不刷新控件）
+        final FavAdd? _favAdd = await (_favInfoFuture ?? Future.value(null));
+        _favnote = _favAdd?.favNote;
+        if (_favnote == null) {
+          showToast('加载收藏备注失败，请重试');
+          return null;
+        }
+      }
+
       try {
         if (_favcat != 'l') {
           await galleryAddFavorite(
@@ -380,7 +419,23 @@ class FavController extends GetxController {
       _localFavController.addLocalFav(localProvider);
       logger.d('addLocalFav');
     } else {
-      await galleryAddFavorite(gid, token, favcat: _lastFavcat, favnote: '');
+      // 快捷改分类也要保护旧备注：先可靠读回旧备注；读不到就不提交
+      String? note;
+      if (oriFavnote.isNotEmpty) {
+        note = oriFavnote;
+      } else {
+        try {
+          final FavAdd favAdd = await galleryGetFavorite(gid, token);
+          note = favAdd.favNote;
+        } catch (e) {
+          logger.w('快捷收藏预读旧备注失败: $e');
+        }
+      }
+      if (note == null) {
+        // 旧备注未知（读取失败 / 缺 favNote 字段）→ 不写，给可重试反馈
+        throw const FavoriteMutationException(FavoriteMutationFailure.unconfirmed);
+      }
+      await galleryAddFavorite(gid, token, favcat: _lastFavcat, favnote: note);
     }
     if (oriFavcat.isNotEmpty) {
       _favoriteSelectorController.decrease(oriFavcat);
