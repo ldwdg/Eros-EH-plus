@@ -4595,3 +4595,4 @@ class AppLocalizationDelegate extends LocalizationsDelegate<L10n> {
     }
     return false;
   }
+}
