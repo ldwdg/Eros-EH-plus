@@ -619,6 +619,10 @@ class ImageDownloadProcessor {
     CancelToken? cancelToken,
   }) async {
     logger.d('firstPageCount $firstPageCount');
+    if (firstPageCount <= 0) {
+      // 防除零：首页数量为 0 时调用方应已停本轮
+      throw StateError('fetchImageList: firstPageCount must be > 0');
+    }
     final int page = (ser - 1) ~/ firstPageCount;
     logger.d('ser:$ser 所在页码为$page');
 

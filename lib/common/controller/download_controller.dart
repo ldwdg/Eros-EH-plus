@@ -876,6 +876,8 @@ class DownloadController extends GetxController {
     logger.d('开始循环下载: gid=${galleryTask.gid}, 文件总数=${galleryTask.fileCount}');
     bool hasScheduledImage = false;
     bool waitForShowKey = true;
+    // 首页数量每轮最多查询一次（0 或失败就停本轮，不能每个缺页都再查）
+    bool firstPageCountQueried = false;
     // 本轮还没结束的图片任务数，初始 1 是调度循环自身的占位，循环结束时释放。
     // 归零时说明本轮全部结束，如果还有没下完的图片就尽快补下
     int pendingInRun = 1;
@@ -902,12 +904,45 @@ class DownloadController extends GetxController {
           '准备下载图片: gid=${galleryTask.gid}, ser=$itemSer/${galleryTask.fileCount}');
 
       if (groupCount == null || groupCount < 1) {
+        if (firstPageCountQueried) {
+          logger.e('首页图片数量仍为 0，停止本轮: gid=${galleryTask.gid}');
+          return;
+        }
+        firstPageCountQueried = true;
         logger.d('获取首页图片数量: gid=${galleryTask.gid}, url=${galleryTask.url}');
-        groupCount = await imageProcessor.fetchFirstPageCount(
-          galleryTask.url!,
-          cancelToken: cancelToken,
-        );
+        try {
+          groupCount = await imageProcessor.fetchFirstPageCount(
+            galleryTask.url!,
+            cancelToken: cancelToken,
+          );
+        } catch (e) {
+          if (cancelToken.isCancelled ||
+              e is CancelException ||
+              (e is DioException && CancelToken.isCancel(e))) {
+            logger.t('获取首页数量时取消: gid=${galleryTask.gid}');
+            return;
+          }
+          if ((e is EhError && e.type == EhErrorType.image509) ||
+              e is Image509Exception) {
+            _updateErrInfo(galleryTask.gid, '509');
+            unawaited(_pauseAllForRateLimit(is509: true));
+            return;
+          }
+          if (e is BadRequestException && e.code == 429) {
+            _updateErrInfo(galleryTask.gid, '429');
+            unawaited(_pauseAllForRateLimit(is509: false));
+            return;
+          }
+          logger.e('获取首页图片数量失败: gid=${galleryTask.gid}, type=${e.runtimeType}');
+          return;
+        }
         logger.d('获取首页图片数量结果: gid=${galleryTask.gid}, fileCount=$groupCount');
+        if (groupCount < 1) {
+          logger.e('首页返回 0 张，停止本轮: gid=${galleryTask.gid}');
+          _updateErrInfo(
+              galleryTask.gid, L10n.current.download_missing_count(groupCount));
+          return;
+        }
       }
 
       final showKey = dState.showKeyMap[galleryTask.gid];
