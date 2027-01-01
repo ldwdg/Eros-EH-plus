@@ -795,6 +795,7 @@ class DownloadController extends GetxController {
       }
     }
 
+    try {
     for (int index = 0; index < galleryTask.fileCount; index++) {
       final itemSer = index + 1;
 
@@ -859,6 +860,14 @@ class DownloadController extends GetxController {
         acquireSlot: acquireSlot,
         releaseSlot: releaseSlot,
       ).whenComplete(releasePending));
+      }
+    } catch (e, stack) {
+      logger.e('下载调度循环异常: gid=${galleryTask.gid}, $e\n$stack');
+    } finally {
+      // 释放循环自身的占位（1）。逐图的 whenComplete(releasePending) 保留；
+      // 只有 pendingInRun 归零（本轮全部结束）才会走到 _onImageRunDrained。
+      logger.d('所有图片任务已加入队列: gid=${galleryTask.gid}');
+      releasePending();
     }
   }
 
@@ -924,6 +933,13 @@ class DownloadController extends GetxController {
             e is CancelException ||
             (e is DioException && CancelToken.isCancel(e))) {
           logger.t('下载图片取消: gid=${galleryTask.gid}, ser=$itemSer');
+          return;
+        }
+
+        if (e is DownloadCompletionException) {
+          // 已下载校验通过后的写库/SAF 失败：明确失败，不再换源重下
+          logger.e('图片完成回写失败: gid=${galleryTask.gid}, ser=$itemSer, ${e.cause}');
+          _updateErrInfo(galleryTask.gid, '写入失败: ${e.cause}');
           return;
         }
 
@@ -1000,6 +1016,10 @@ class DownloadController extends GetxController {
         return;
       }
       final task = dState.galleryTaskMap[gid];
+      if (!identical(dState.cancelTokenMap[gid], cancelToken)) {
+        // 旧轮的收尾回调：该 gid 已绑定新的 token（重试/重启），不能唤醒新轮
+        return;
+      }
       if (task == null || task.status != TaskStatus.running.value) {
         return;
       }

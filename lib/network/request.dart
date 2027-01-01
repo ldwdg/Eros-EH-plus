@@ -790,7 +790,7 @@ Future<void> ehDownload({
   bool? errToast,
   bool deleteOnError = true,
   bool validateImage = false,
-  VoidCallback? onDownloadComplete,
+  Future<void> Function()? onDownloadComplete,
   ProgressCallback? progressCallback,
 }) async {
   assert(savePath != null || savePathBuilder != null);
@@ -903,7 +903,6 @@ Future<void> ehDownload({
     }
 
     logger.d('download completed: $downloadUrl, total: $total');
-    onDownloadComplete?.call();
   } catch (e) {
     logger.e('download error: $downloadUrl, error: $e');
     if (deleteOnError && tempFile != null && tempFile.existsSync()) {
@@ -913,6 +912,9 @@ Future<void> ehDownload({
     }
     rethrow;
   }
+  // 成功后的完成回调放在下载 try/catch 之外：
+  // 写库/SAF 等后续步骤失败不能删除已校验的文件，也不能被当作网络错误换源重下。
+  await onDownloadComplete?.call();
 }
 
 /// 校验下载完成的图片文件是否完整可用（魔数 + 解码）

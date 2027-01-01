@@ -45,7 +45,7 @@ class ImageDownloadProcessor {
     bool downloadOrigImage = false,
     bool reDownload = false,
     CancelToken? cancelToken,
-    ValueChanged<String>? onDownloadCompleteWithFileName,
+    Future<void> Function(String)? onDownloadCompleteWithFileName,
     String? showKey,
     Future<void> Function(
             int gid, GalleryImage image, String? fileName, int? status)?
@@ -75,16 +75,17 @@ class ImageDownloadProcessor {
           '>>>> downloadInfo.updatedImage.sourceId is empty, gid: $gid, ser: ${preImage.ser}');
     }
 
-    // 定义下载进度回调
-    final String countKey = '${gid}_${preImage.ser}';
-    void progressCallback(int count, int total) {
-      final int prev = dState.downloadCounts[countKey] ?? 0;
-      // count 变小说明这张图重新开始下载了（如 403 换链接），此时增量就是 count
-      final int delta = count >= prev ? count - prev : count;
-      dState.downloadCounts[countKey] = count;
-      if (delta > 0) {
-        dState.receivedBytes[gid] = (dState.receivedBytes[gid] ?? 0) + delta;
-      }
+    // 每次「实际请求」都用独立的进度基线（prev=0）：
+    // 换源/重试会新建闭包，不能沿用上一次请求的字节数（否则第二次的字节会被少算）
+    ProgressCallback newProgressCallback() {
+      int prev = 0;
+      return (int count, int total) {
+        final int delta = count >= prev ? count - prev : count;
+        prev = count;
+        if (delta > 0) {
+          dState.receivedBytes[gid] = (dState.receivedBytes[gid] ?? 0) + delta;
+        }
+      };
     }
 
     try {
@@ -106,10 +107,13 @@ class ImageDownloadProcessor {
               TaskStatus.complete.value,
             );
           }
-          onDownloadCompleteWithFileName?.call(fileName);
+          await onDownloadCompleteWithFileName?.call(fileName);
         },
-        progressCallback: progressCallback,
+        progressCallback: newProgressCallback(),
       );
+    } on DownloadCompletionException {
+      // 已下载校验通过后的写入失败：明确的失败路径，不换源重下
+      rethrow;
     } on DioException catch (e) {
       if (CancelToken.isCancel(e)) {
         rethrow;
@@ -122,7 +126,7 @@ class ImageDownloadProcessor {
         downloadInfo.fileNameWithoutExtension,
         downloadOrigImage,
         cancelToken,
-        progressCallback,
+        newProgressCallback,
         onDownloadCompleteWithFileName,
         downloadInfo.updatedImage.sourceId,
         showKey,
@@ -137,15 +141,12 @@ class ImageDownloadProcessor {
         downloadInfo.fileNameWithoutExtension,
         downloadOrigImage,
         cancelToken,
-        progressCallback,
+        newProgressCallback,
         onDownloadCompleteWithFileName,
         downloadInfo.updatedImage.sourceId,
         showKey,
         putImageTaskCallback: putImageTaskCallback,
       );
-    } finally {
-      // 单张图片结束（成功或失败），清掉它的进度，重试时从 0 开始计
-      dState.downloadCounts.remove(countKey);
     }
   }
 
@@ -282,8 +283,8 @@ class ImageDownloadProcessor {
     String fileNameWithoutExtension,
     bool downloadOrigImage,
     CancelToken? cancelToken,
-    ProgressCallback progressCallback,
-    ValueChanged<String>? onDownloadCompleteWithFileName,
+    ProgressCallback Function() newProgressCallback,
+    Future<void> Function(String)? onDownloadCompleteWithFileName,
     String? sourceId,
     String? showKey, {
     Function? addAllImagesCallback,
@@ -359,9 +360,9 @@ class ImageDownloadProcessor {
             TaskStatus.complete.value,
           );
         }
-        onDownloadCompleteWithFileName?.call(fileName);
+        await onDownloadCompleteWithFileName?.call(fileName);
       },
-      progressCallback: progressCallback,
+      progressCallback: newProgressCallback(),
     );
   }
 
@@ -371,7 +372,7 @@ class ImageDownloadProcessor {
     String parentPath,
     String fileNameWithoutExtension, {
     CancelToken? cancelToken,
-    ValueChanged<String>? onDownloadCompleteWithFileName,
+    Future<void> Function(String)? onDownloadCompleteWithFileName,
     ProgressCallback? progressCallback,
   }) async {
     // 根据url读取缓存 存在的话直接将缓存写文件
@@ -383,7 +384,7 @@ class ImageDownloadProcessor {
       );
       if (filePath != null) {
         logger.d('从缓存读取文件 $filePath');
-        onDownloadCompleteWithFileName?.call(path.basename(filePath));
+        await onDownloadCompleteWithFileName?.call(path.basename(filePath));
         return;
       }
     } catch (e) {
@@ -437,7 +438,7 @@ class ImageDownloadProcessor {
       cancelToken: cancelToken,
       onDownloadComplete: () async {
         logger.t('onDownloadComplete');
-
+        try {
         if (parentPath.isContentUri && tempSavePath.isNotEmpty) {
           // read file
           final File file = File(tempSavePath);
@@ -454,22 +455,30 @@ class ImageDownloadProcessor {
           // SAF write file
           final fileName = '$fileNameWithoutExtension$extension';
 
-          file
-              .readAsBytes()
-              .then((bytes) {
-                ss.createFileAsBytes(
-                  parentUri,
-                  mimeType: '*/*',
-                  displayName: fileName,
-                  bytes: bytes,
-                );
-              })
-              .then((value) => file.delete())
-              .whenComplete(
-                  () => onDownloadCompleteWithFileName?.call(fileName));
+          final bytes = await file.readAsBytes();
+          final document = await ss.createFileAsBytes(
+            parentUri,
+            mimeType: '*/*',
+            displayName: fileName,
+            bytes: bytes,
+          );
+          if (document == null) {
+            // SAF 写入失败不能报成功（否则完成计数/DB 都会写入错误状态）
+            throw StateError('SAF write failed: $fileName');
+          }
+          // 临时文件清理与成功回调分开：清理失败不能影响成功上报
+          try {
+            await file.delete();
+          } catch (e) {
+            logger.w('SAF temp file cleanup failed: $e');
+          }
+          await onDownloadCompleteWithFileName?.call(fileName);
         } else {
           logger.t('normal realSaveFullPath $realSaveFullPath');
-          onDownloadCompleteWithFileName?.call(path.basename(realSaveFullPath));
+          await onDownloadCompleteWithFileName?.call(path.basename(realSaveFullPath));
+        }
+        } catch (e, st) {
+          throw DownloadCompletionException(e, st);
         }
       },
       progressCallback: progressCallback,
@@ -685,4 +694,15 @@ class ImageDownloadProcessor {
         'Source change decision: gid=$gid, ser=$ser, retryCount=$count, threshold=$kMaxReDownloadRetries, useSourceId=$shouldUse');
     return shouldUse;
   }
+}
+
+
+/// 文件已下载/校验通过后，写库或 SAF 完成回调等「后续写入」失败。
+/// 与网络错误区分：不能触发换源重下，也不能删除已校验的正常文件。
+class DownloadCompletionException implements Exception {
+  DownloadCompletionException(this.cause, [this.stackTrace]);
+  final Object cause;
+  final StackTrace? stackTrace;
+  @override
+  String toString() => 'DownloadCompletionException: $cause';
 }
