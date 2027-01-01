@@ -149,6 +149,18 @@ class GallerySlotManager {
         '画廊 $gid 状态变化: $newStatus (${newStatus.value}), 当前活动画廊: ${_activeGalleries.keys.join(',')}');
     dumpState('状态变化前');
 
+    // D2：暂停/完成/失败时同步移除同 gid 的等待项，
+    // 防止刚暂停（或删除）的排队画廊被候补启动。
+    if (newStatus == TaskStatus.paused ||
+        newStatus == TaskStatus.complete ||
+        newStatus == TaskStatus.failed) {
+      final int before = _waitingQueue.length;
+      _waitingQueue.removeWhere((task) => task.gid == gid);
+      if (_waitingQueue.length != before) {
+        loggerSimple.d('从等待队列移除 gid=$gid 的旧项: ${before - _waitingQueue.length} 个');
+      }
+    }
+
     // 使用TaskStatus.from检查数据一致性
     final int statusValue = newStatus.value;
     final TaskStatus statusFromValue = TaskStatus.from(statusValue);

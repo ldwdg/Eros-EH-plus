@@ -481,6 +481,9 @@ class DownloadController extends GetxController {
   }) {
     logger.d('添加画廊任务: gid=${galleryTask.gid}, 标题=${galleryTask.title}');
     dState.taskCancelTokens[galleryTask.gid] = TaskCancelToken();
+    // D2：入队时就确定本轮轮次号并建好 CancelToken（排队中被暂停也能取消）
+    dState.roundSeq[galleryTask.gid] = (dState.roundSeq[galleryTask.gid] ?? 0) + 1;
+    dState.cancelTokenMap[galleryTask.gid] = CancelToken();
     final showKey = galleryTask.showKey;
     if (showKey != null) {
       _updateShowKey(galleryTask.gid, showKey);
@@ -506,8 +509,18 @@ class DownloadController extends GetxController {
 
     loggerSimple.d(
         '准备添加任务到队列: gid=${galleryTask.gid}, fileCount=${galleryTask.fileCount}, groupCount=$groupCount}');
+    // 捕获入队时的轮次 token：出队时若已被新轮替换/取消则不得启动
+    final CancelToken? tokenAtEnqueue = dState.cancelTokenMap[galleryTask.gid];
     dState.queueTask.add(
       ({name}) {
+        if (!identical(dState.cancelTokenMap[galleryTask.gid], tokenAtEnqueue)) {
+          logger.d('队列里的旧轮次，跳过: gid=${galleryTask.gid}');
+          return;
+        }
+        if (tokenAtEnqueue?.isCancelled ?? true) {
+          logger.d('队列任务已取消，跳过: gid=${galleryTask.gid}');
+          return;
+        }
         logger.d('队列执行任务: $name, gid=${galleryTask.gid}');
         _startImageTask(
           galleryTask: galleryTask,
@@ -789,7 +802,9 @@ class DownloadController extends GetxController {
 
     _clearErrInfo(galleryTask.gid, updateView: false);
 
-    final CancelToken cancelToken = CancelToken();
+    // D2：入队时 _addGalleryTask 已建好本轮 CancelToken；没有时才兜底新建
+    final CancelToken cancelToken =
+        dState.cancelTokenMap[galleryTask.gid] ?? CancelToken();
     dState.cancelTokenMap[galleryTask.gid] = cancelToken;
     // 取消时唤醒 showKey 等待（否则要等满 30s 超时）
     cancelToken.whenCancel.then((_) {
