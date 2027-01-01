@@ -448,6 +448,10 @@ class Api {
         bytes: bytes,
       );
       logger.d('save to content:// result ${result?.uri}');
+      if (result == null) {
+        logger.w('SAF cache write failed: $fileName');
+        return null;
+      }
       return fileName;
     } else {
       // 普通方式

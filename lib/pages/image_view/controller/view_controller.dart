@@ -1374,7 +1374,7 @@ class ViewExtController extends GetxController {
               });
           update(['${idProcess}_$ser']);
         },
-        onDownloadComplete: () {
+        onDownloadComplete: () async {
           _galleryPageController?.uptImageBySer(
               ser: ser,
               imageCallback: (image) => image.copyWith(

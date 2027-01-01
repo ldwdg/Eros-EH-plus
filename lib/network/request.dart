@@ -790,7 +790,7 @@ Future<void> ehDownload({
   bool? errToast,
   bool deleteOnError = true,
   bool validateImage = false,
-  VoidCallback? onDownloadComplete,
+  Future<void> Function()? onDownloadComplete,
   ProgressCallback? progressCallback,
 }) async {
   assert(savePath != null || savePathBuilder != null);
@@ -903,7 +903,6 @@ Future<void> ehDownload({
     }
 
     logger.d('download completed: $downloadUrl, total: $total');
-    onDownloadComplete?.call();
   } catch (e) {
     logger.e('download error: $downloadUrl, error: $e');
     if (deleteOnError && tempFile != null && tempFile.existsSync()) {
@@ -913,6 +912,9 @@ Future<void> ehDownload({
     }
     rethrow;
   }
+  // 成功后的完成回调放在下载 try/catch 之外：
+  // 写库/SAF 等后续步骤失败不能删除已校验的文件，也不能被当作网络错误换源重下。
+  await onDownloadComplete?.call();
 }
 
 /// 校验下载完成的图片文件是否完整可用（魔数 + 解码）
@@ -1059,15 +1061,24 @@ Future<bool?> postComment({
 
 final Set<String> _inFlightFavoriteGids = <String>{};
 
-Options _favoriteRequestOptions({bool form = false}) =>
-    favoriteNetworkCacheOptions(Api.cacheOption, transient: true).toOptions()
-      ..contentType = form ? Headers.formUrlEncodedContentType : null
-      ..responseType = ResponseType.plain
-      ..followRedirects = false
-      ..validateStatus =
-          ((status) => status != null && status >= 200 && status < 600)
-      ..sendTimeout = const Duration(seconds: 20)
-      ..receiveTimeout = const Duration(seconds: 20);
+Options _favoriteRequestOptions({bool form = false, String? referer}) {
+  final options = favoriteNetworkCacheOptions(Api.cacheOption, transient: true)
+      .toOptions()
+    ..contentType = form ? Headers.formUrlEncodedContentType : null
+    ..responseType = ResponseType.plain
+    ..followRedirects = false
+    ..validateStatus =
+        ((status) => status != null && status >= 200 && status < 600)
+    ..sendTimeout = const Duration(seconds: 20)
+    ..receiveTimeout = const Duration(seconds: 20);
+  // 收藏类请求要带同站 Referer（缺少会 400）；只用本次已固定的目标站点，
+  // 不跨站携带凭据。
+  if (referer != null && referer.isNotEmpty) {
+    options.headers =
+        <String, dynamic>{...?options.headers, 'referer': referer};
+  }
+  return options;
+}
 
 void _checkFavoriteResult(
   DioHttpResponse response,
@@ -1139,7 +1150,7 @@ Future<void> galleryAddFavorite(
             'favnote': favnote,
             'apply': favcat == 'favdel' ? 'Apply Changes' : 'Add to Favorites',
           },
-          options: _favoriteRequestOptions(form: true),
+          options: _favoriteRequestOptions(form: true, referer: targetBaseUrl),
           httpTransformer: HttpTransformerBuilder((response) {
             checkFavoriteResponse(response, FavoriteMutationPhase.submit);
             return DioHttpResponse<void>.success(null);
@@ -1151,7 +1162,7 @@ Future<void> galleryAddFavorite(
         checkAccount();
         final response = await client.get(
           '$targetBaseUrl/g/$gid/$token/',
-          options: _favoriteRequestOptions(),
+          options: _favoriteRequestOptions(referer: targetBaseUrl),
           httpTransformer: HttpTransformerBuilder((response) {
             checkFavoriteResponse(response, FavoriteMutationPhase.confirmation);
             final favorite =
@@ -1171,7 +1182,8 @@ Future<void> galleryAddFavorite(
           return snapshot;
         }
         final popup =
-            await galleryGetFavorite(gid, token, baseUrl: targetBaseUrl);
+            await galleryGetFavorite(gid, token,
+                baseUrl: targetBaseUrl, referer: targetBaseUrl);
         checkAccount();
         return FavoriteServerSnapshot(
           category: snapshot.category,
@@ -1190,6 +1202,8 @@ Future<void> galleryAddFavorite(
     } catch (_) {
       logger.w('Favorite saved; detail HTTP cache invalidation failed');
     }
+    // 最后一次异步缓存清理之后再做一次账号校验，避免把旧账号的结果交给新账号。
+    checkAccount();
   } finally {
     _inFlightFavoriteGids.remove(gid);
   }
@@ -1199,6 +1213,7 @@ Future<FavAdd> galleryGetFavorite(
   String gid,
   String token, {
   String? baseUrl,
+  String? referer,
 }) async {
   final String url = '${baseUrl ?? Api.getBaseUrl()}/gallerypopups.php';
   DioHttpClient dioHttpClient = DioHttpClient(dioConfig: globalDioConfig);
@@ -1212,7 +1227,7 @@ Future<FavAdd> galleryGetFavorite(
   DioHttpResponse httpResponse = await dioHttpClient.get(
     url,
     queryParameters: params,
-    options: _favoriteRequestOptions(),
+    options: _favoriteRequestOptions(referer: referer),
     httpTransformer: HttpTransformerBuilder(
       (response) async {
         checkFavoriteResponse(response, FavoriteMutationPhase.confirmation);
