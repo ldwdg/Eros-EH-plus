@@ -779,6 +779,9 @@ class DownloadController extends GetxController {
     dState.cancelTokenMap[galleryTask.gid] = cancelToken;
     // 取消时唤醒 showKey 等待（否则要等满 30s 超时）
     cancelToken.whenCancel.then((_) {
+      if (!identical(dState.cancelTokenMap[galleryTask.gid], cancelToken)) {
+        return; // 旧轮的取消回调不能唤醒新轮的等待
+      }
       final Completer? showKeyCompleter = dState.showKeyCompleteMap[galleryTask.gid];
       if (showKeyCompleter != null && !showKeyCompleter.isCompleted) {
         showKeyCompleter.complete(false);
@@ -1009,6 +1012,20 @@ class DownloadController extends GetxController {
     });
   }
 
+  /// 首图已无法产出 showKey（取图失败进入退避 / 完成但无 key）→ 结束等待，别让健康页等满 30s。
+  void _endShowKeyWaitIfNoKey(int gid, CancelToken cancelToken) {
+    if (!identical(dState.cancelTokenMap[gid], cancelToken)) {
+      return; // 旧轮
+    }
+    if (dState.showKeyMap[gid] != null) {
+      return; // 已拿到 key
+    }
+    final Completer? c = dState.showKeyCompleteMap[gid];
+    if (c != null && !c.isCompleted) {
+      c.complete(false);
+    }
+  }
+
   /// 下载完成后的写入（写库/SAF）失败：同步认领「本轮停止自动恢复」。
   /// 按 token 对象身份区分轮次：旧轮不得影响新轮。
   void _markWriteFailedRound(int gid, CancelToken cancelToken) {
@@ -1081,6 +1098,7 @@ class DownloadController extends GetxController {
 
           if (preImage == null) {
             logger.e('获取图片信息失败: gid=${galleryTask.gid}, ser=$itemSer');
+            _endShowKeyWaitIfNoKey(galleryTask.gid, cancelToken);
             return;
           }
 
@@ -1106,6 +1124,8 @@ class DownloadController extends GetxController {
             putImageTaskCallback: _putImageTask,
           );
           logger.t('下载图片完成: gid=${galleryTask.gid}, ser=$itemSer');
+          // 命中缓存/旧链接完成但没产出 showKey → 结束其它页的等待
+          _endShowKeyWaitIfNoKey(galleryTask.gid, cancelToken);
           return;
         } finally {
           final int remaining =
@@ -1167,6 +1187,8 @@ class DownloadController extends GetxController {
             : kImageRetryBaseDelay * (1 << attempt);
         logger.w(
             '${delay.inMilliseconds}ms 后重试: gid=${galleryTask.gid}, ser=$itemSer, attempt=${attempt + 1}/$kMaxImageRetries');
+        // 首个取 key 的尝试已失败进入退避 → 不再等 showKey（其它页走 HTML 回退）
+        _endShowKeyWaitIfNoKey(galleryTask.gid, cancelToken);
         retryDelay = delay;
       } finally {
         releaseSlot();
