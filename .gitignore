@@ -80,8 +80,6 @@ android/key.properties
 # local-only AI/agent tooling & notes (deliberately NOT part of the shared repo)
 AGENTS.md
 CLAUDE.md
-opencode.json
-.opencode/
 .claude/
 .cursor/
 .cursorrules
