@@ -121,6 +121,9 @@ HttpException _parseException(Exception error, {dynamic data}) {
               return BadServiceException(message: '503', code: errCode);
             case 505:
               return UnauthorisedException(message: '505', code: errCode);
+            case 509:
+              // 原生 509：不能丢进 UnknownException（下载侧要识别为站点配额限流）
+              return Image509Exception('509');
             default:
               if (error.error is Exception) {
                 final Exception _error = error.error as Exception;

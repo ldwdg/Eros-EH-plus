@@ -390,6 +390,7 @@ Future<List<GalleryImage>> getGalleryImageList(
   bool refresh = false,
   bool bypassRateLimit = false,
   CancelToken? cancelToken,
+  bool throwOnError = false,
 }) async {
   logger.t('getGalleryImageList: $inUrl, page $page, refresh $refresh');
   final Map<String, dynamic> _params = {
@@ -409,6 +410,10 @@ Future<List<GalleryImage>> getGalleryImageList(
   if (httpResponse.ok && httpResponse.data is List<GalleryImage>) {
     return httpResponse.data as List<GalleryImage>;
   } else {
+    if (throwOnError) {
+      // 下载用：保留取消/限流错误，不能静默转空列表
+      throw httpResponse.error ?? UnknownException();
+    }
     return [];
   }
 }
