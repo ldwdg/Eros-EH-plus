@@ -383,9 +383,10 @@ class ImageDownloadProcessor {
         parentPath: parentPath,
         fileNameWithoutExtension: fileNameWithoutExtension,
       );
-    } on CacheWriteException {
-      // 写目标文件/SAF 失败：不能当「缓存未命中」转网络下载
-      rethrow;
+    } on CacheWriteException catch (e, st) {
+      // 写目标文件/SAF 失败：不能当「缓存未命中」转网络下载；
+      // 在 downloadToPath 边界转成 DownloadCompletionException（首下/换源同一停止路径）
+      throw DownloadCompletionException(e, st);
     } catch (e) {
       // 仅读取缓存的可回退错误
       logger.e('$e');

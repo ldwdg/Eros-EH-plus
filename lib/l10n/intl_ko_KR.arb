@@ -446,5 +446,7 @@
   "page_view_type": "Page View Type",
   "slide_out_page": "Slide Out Page",
   "high_resolution_images_limited": "High Resolution Images Limited",
-  "refresh_igneous": "Refresh Igneous"
+  "refresh_igneous": "Refresh Igneous",
+  "download_save_failed": "저장에 실패했습니다. 다시 시도해 주세요",
+  "download_missing_count": "{count}장 누락, 노드 연결 실패"
 }

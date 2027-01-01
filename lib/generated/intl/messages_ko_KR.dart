@@ -42,6 +42,7 @@ class MessageLookup extends MessageLookupByLibrary {
           })}";
 
   static String m4(version) => "Update to ${version}";
+  static String m5(count) => "{count}장 누락, 노드 연결 실패";
 
   final messages = _notInlinedMessages(_notInlinedMessages);
   static Map<String, Function> _notInlinedMessages(_) => <String, Function>{
@@ -651,6 +652,9 @@ class MessageLookup extends MessageLookupByLibrary {
             MessageLookupByLibrary.simpleMessage("WebDAV Account"),
         "webdav_max_connections":
             MessageLookupByLibrary.simpleMessage("WebDAV Max Connections"),
-        "welcome_text": MessageLookupByLibrary.simpleMessage("oh~ oh~ oh~~~")
+        "welcome_text": MessageLookupByLibrary.simpleMessage("oh~ oh~ oh~~~"),
+        "download_save_failed": MessageLookupByLibrary.simpleMessage(
+            "저장에 실패했습니다. 다시 시도해 주세요"),
+        "download_missing_count": m5
       };
 }

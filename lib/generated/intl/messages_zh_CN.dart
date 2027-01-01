@@ -42,6 +42,7 @@ class MessageLookup extends MessageLookupByLibrary {
           })}";
 
   static String m4(version) => "可更新到 ${version}";
+  static String m5(count) => "缺 {count} 张，节点连接失败";
 
   final messages = _notInlinedMessages(_notInlinedMessages);
   static Map<String, Function> _notInlinedMessages(_) => <String, Function>{
@@ -560,6 +561,9 @@ class MessageLookup extends MessageLookupByLibrary {
         "webdav_max_connections":
             MessageLookupByLibrary.simpleMessage("WebDAV 最大连接数"),
         "welcome_text":
-            MessageLookupByLibrary.simpleMessage("小撸怡情~大撸伤身~强撸灰飞烟灭~~")
+            MessageLookupByLibrary.simpleMessage("小撸怡情~大撸伤身~强撸灰飞烟灭~~"),
+        "download_save_failed": MessageLookupByLibrary.simpleMessage(
+            "保存失败，请重试"),
+        "download_missing_count": m5
       };
 }

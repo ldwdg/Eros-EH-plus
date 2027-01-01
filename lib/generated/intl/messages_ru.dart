@@ -42,6 +42,7 @@ class MessageLookup extends MessageLookupByLibrary {
           })}";
 
   static String m4(version) => "Обновиться до ${version}";
+  static String m5(count) => "Не хватает {count} изображений, не удалось подключиться к узлу";
 
   final messages = _notInlinedMessages(_notInlinedMessages);
   static Map<String, Function> _notInlinedMessages(_) => <String, Function>{
@@ -728,6 +729,9 @@ class MessageLookup extends MessageLookupByLibrary {
             MessageLookupByLibrary.simpleMessage("Аккаунт WebDAV"),
         "webdav_max_connections":
             MessageLookupByLibrary.simpleMessage("WebDAV Max Connections"),
-        "welcome_text": MessageLookupByLibrary.simpleMessage("~ах~ ах~ ах~~~")
+        "welcome_text": MessageLookupByLibrary.simpleMessage("~ах~ ах~ ах~~~"),
+        "download_save_failed": MessageLookupByLibrary.simpleMessage(
+            "Не удалось сохранить, попробуйте снова"),
+        "download_missing_count": m5
       };
 }

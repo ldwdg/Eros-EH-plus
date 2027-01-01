@@ -446,5 +446,7 @@
   "page_view_type": "Page View Type",
   "slide_out_page": "Slide Out Page",
   "high_resolution_images_limited": "High Resolution Images Limited",
-  "refresh_igneous": "Refresh Igneous"
+  "refresh_igneous": "Refresh Igneous",
+  "download_save_failed": "Не удалось сохранить, попробуйте снова",
+  "download_missing_count": "Не хватает {count} изображений, не удалось подключиться к узлу"
 }

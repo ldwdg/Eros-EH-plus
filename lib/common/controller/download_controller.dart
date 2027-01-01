@@ -1,3 +1,4 @@
+import 'package:eros_fe/generated/l10n.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -202,6 +203,7 @@ class DownloadController extends GetxController {
   /// 更新任务为已完成
   Future<GalleryTask?> galleryTaskComplete(int gid) async {
     logger.d('画廊任务完成: gid=$gid');
+    dState.writeFailedTokens.remove(gid);
     final task = await taskManager.galleryTaskComplete(
       gid,
       cancelTimerCallback: _cancelDownloadStateChkTimer,
@@ -222,19 +224,29 @@ class DownloadController extends GetxController {
   /// 暂停任务
   Future<GalleryTask?> galleryTaskPaused(int gid, {bool silent = false}) async {
     logger.d('画廊任务暂停: gid=$gid, silent=$silent');
-    final task = await taskManager.galleryTaskPaused(
-      gid,
-      silent: silent,
-      cancelTimerCallback: _cancelDownloadStateChkTimer,
-    );
+    GalleryTask? task;
+    try {
+      task = await taskManager.galleryTaskPaused(
+        gid,
+        silent: silent,
+        cancelTimerCallback: _cancelDownloadStateChkTimer,
+      );
+    } catch (e) {
+      // 落库失败也要保持内存停止/错误提示，并仍然通知槽位
+      logger.e('暂停落库失败: gid=$gid, type=${e.runtimeType}');
+    }
     if (!silent) {
       _updateDownloadView(['DownloadGalleryItem_$gid']);
     }
 
-    // 通知槽位管理器状态变化
-    logger.d('通知槽位管理器画廊任务暂停: gid=$gid');
-    await gallerySlotManager.onGalleryStatusChanged(gid, TaskStatus.paused);
-    logger.d('槽位管理器处理完成: gid=$gid');
+    // 通知槽位管理器状态变化（成功 / 落库失败都只通知一次）
+    try {
+      logger.d('通知槽位管理器画廊任务暂停: gid=$gid');
+      await gallerySlotManager.onGalleryStatusChanged(gid, TaskStatus.paused);
+      logger.d('槽位管理器处理完成: gid=$gid');
+    } catch (e) {
+      logger.e('暂停后槽位通知失败: gid=$gid, type=${e.runtimeType}');
+    }
 
     return task;
   }
@@ -242,6 +254,8 @@ class DownloadController extends GetxController {
   /// 恢复任务
   Future<void> galleryTaskResume(int gid) async {
     logger.d('画廊任务恢复: gid=$gid');
+    // 明确的手动继续：清除写失败标记（自动恢复不会清）
+    dState.writeFailedTokens.remove(gid);
 
     // 先标记为enqueued，确保槽位管理器能正确处理此任务
     await galleryTaskUpdateStatus(gid, TaskStatus.enqueued);
@@ -260,6 +274,8 @@ class DownloadController extends GetxController {
   /// 重下任务
   Future<void> galleryTaskRestart(int gid) async {
     loggerSimple.d('重启任务开始: gid=$gid');
+    // 明确的手动重下：清除写失败标记
+    dState.writeFailedTokens.remove(gid);
 
     // 先尝试暂停正在进行的任务（如果有）
     // 这将取消现有下载和计时器
@@ -549,13 +565,34 @@ class DownloadController extends GetxController {
             checkMaxCount: kCheckMaxCount,
             periodSeconds: kPeriodSeconds,
             onRetryNeededCallback: (int gid) {
+              // 调度时捕获轮次 token（已排队旧回调要复核归属）
+              final CancelToken? roundToken = dState.cancelTokenMap[gid];
+              if (roundToken == null ||
+                  identical(dState.writeFailedTokens[gid], roundToken)) {
+                return; // 本轮写入失败：禁止停滞自动恢复
+              }
               logger.d('检测到下载停滞，正在重试 gid:$gid, 时间:${DateTime.now()}');
 
-              // 执行重试
-              Future<void>(() => galleryTaskPaused(gid, silent: true))
-                  .then(
-                      (_) => Future.delayed(const Duration(microseconds: 1000)))
-                  .then((_) => galleryTaskResume(gid));
+              // 执行重试：暂停前 / 恢复前 / 异步重新入队前都复核轮次
+              Future<void>(() async {
+                try {
+                  if (!identical(dState.cancelTokenMap[gid], roundToken)) {
+                    return;
+                  }
+                  await galleryTaskPaused(gid, silent: true);
+                  await Future<void>.delayed(
+                      const Duration(microseconds: 1000));
+                  if (!identical(dState.cancelTokenMap[gid], roundToken)) {
+                    return;
+                  }
+                  if (identical(dState.writeFailedTokens[gid], roundToken)) {
+                    return;
+                  }
+                  await galleryTaskResume(gid);
+                } catch (e) {
+                  logger.e('停滞自动恢复失败: gid=$gid, type=${e.runtimeType}');
+                }
+              });
             },
           );
 
@@ -734,12 +771,19 @@ class DownloadController extends GetxController {
     logger.d('更新图片任务到数据库: gid=${galleryTask.gid}, 更新数量=$putCount');
 
     logger.d('更新任务状态为running: gid=${galleryTask.gid}');
-    galleryTaskUpdateStatus(galleryTask.gid, TaskStatus.running);
+    await galleryTaskUpdateStatus(galleryTask.gid, TaskStatus.running);
 
     _clearErrInfo(galleryTask.gid, updateView: false);
 
     final CancelToken cancelToken = CancelToken();
     dState.cancelTokenMap[galleryTask.gid] = cancelToken;
+    // 取消时唤醒 showKey 等待（否则要等满 30s 超时）
+    cancelToken.whenCancel.then((_) {
+      final Completer? showKeyCompleter = dState.showKeyCompleteMap[galleryTask.gid];
+      if (showKeyCompleter != null && !showKeyCompleter.isCompleted) {
+        showKeyCompleter.complete(false);
+      }
+    });
 
     final realDirPath = galleryTask.realDirPath;
     if (realDirPath == null) {
@@ -922,6 +966,11 @@ class DownloadController extends GetxController {
   /// 本轮图片任务全部结束后调用：如果还有图片没下完，稍等片刻后重新开始本画廊，
   /// 把失败的图片补下，而不是等停滞检测（约 40 秒无速度）兜底
   void _onImageRunDrained(int gid, CancelToken cancelToken) {
+    if (identical(dState.writeFailedTokens[gid], cancelToken)) {
+      // 本轮写入失败：不补下；由唯一收尾方统一暂停（落库 paused + 通知槽位）
+      unawaited(_finalizeWriteFailedRound(gid, cancelToken));
+      return;
+    }
     if (cancelToken.isCancelled) {
       return;
     }
@@ -949,7 +998,7 @@ class DownloadController extends GetxController {
         // 暂停任务并显示缺页数，让出下载槽位，用户可稍后手动继续
         logger.e('本轮结束仍缺 $missing 张，自动补下次数已用完，暂停任务: gid=$gid');
         await galleryTaskPaused(gid);
-        _updateErrInfo(gid, '缺 $missing 张，节点连接失败');
+        _updateErrInfo(gid, L10n.current.download_missing_count(missing));
         return;
       }
       dState.quickRestartCounts[gid] = restarted + 1;
@@ -958,6 +1007,33 @@ class DownloadController extends GetxController {
       await galleryTaskPaused(gid, silent: true);
       await galleryTaskResume(gid);
     });
+  }
+
+  /// 下载完成后的写入（写库/SAF）失败：同步认领「本轮停止自动恢复」。
+  /// 按 token 对象身份区分轮次：旧轮不得影响新轮。
+  void _markWriteFailedRound(int gid, CancelToken cancelToken) {
+    if (identical(dState.writeFailedTokens[gid], cancelToken)) {
+      return; // 本轮首个失败已认领
+    }
+    dState.writeFailedTokens[gid] = cancelToken;
+    logger.e('图片完成回写失败: gid=$gid, type=DownloadCompletionException');
+    _updateErrInfo(gid, L10n.current.download_save_failed);
+    _cancelDownloadStateChkTimer(gid); // 停监控
+    if (!cancelToken.isCancelled) {
+      cancelToken.cancel(); // 取消本轮并唤醒 showKey/取槽/退避等待
+    }
+  }
+
+  /// 写失败轮次的唯一收尾方：落库 paused（silent:false）并通知槽位管理释放画廊槽。
+  Future<void> _finalizeWriteFailedRound(int gid, CancelToken cancelToken) async {
+    if (!identical(dState.cancelTokenMap[gid], cancelToken)) {
+      return; // 旧轮
+    }
+    try {
+      await galleryTaskPaused(gid, silent: false);
+    } catch (e) {
+      logger.e('写入失败后暂停异常: gid=$gid, type=${e.runtimeType}');
+    }
   }
 
   /// 单张图片任务：每次「实际尝试」单独取槽（取图信息 + 传输 + 收尾），
@@ -1049,9 +1125,9 @@ class DownloadController extends GetxController {
         }
 
         if (e is DownloadCompletionException) {
-          // 已下载校验通过后的写库/SAF 失败：明确失败，不再换源重下
-          logger.e('图片完成回写失败: gid=${galleryTask.gid}, ser=$itemSer, ${e.cause}');
-          _updateErrInfo(galleryTask.gid, '写入失败: ${e.cause}');
+          // 已下载校验通过后的写库/SAF 失败：同步标记本轮停止自动恢复
+          logger.e('图片完成回写失败: gid=${galleryTask.gid}, ser=$itemSer, type=DownloadCompletionException');
+          _markWriteFailedRound(galleryTask.gid, cancelToken);
           return;
         }
 

@@ -59,6 +59,8 @@ class DownloadState {
 
   final Map<int, List<GalleryImage>> downloadMap = <int, List<GalleryImage>>{};
   final Map<int, CancelToken> cancelTokenMap = <int, CancelToken>{};
+  /// 本轮「下载后写入失败」的轮次 token（按对象身份区分轮次）：禁止自动恢复
+  final Map<int, CancelToken> writeFailedTokens = <int, CancelToken>{};
   final showKeyMap = <int, String>{};
   final showKeyCompleteMap = <int, Completer>{};
 

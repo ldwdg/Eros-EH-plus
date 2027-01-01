@@ -42,6 +42,7 @@ class MessageLookup extends MessageLookupByLibrary {
           })}";
 
   static String m4(version) => "アップデート利用可能！【${version}】";
+  static String m5(count) => "{count} 枚不足、ノード接続失敗";
 
   final messages = _notInlinedMessages(_notInlinedMessages);
   static Map<String, Function> _notInlinedMessages(_) => <String, Function>{
@@ -596,6 +597,9 @@ class MessageLookup extends MessageLookupByLibrary {
         "webdav_Account": MessageLookupByLibrary.simpleMessage("WebDAVアカウント"),
         "webdav_max_connections":
             MessageLookupByLibrary.simpleMessage("WebDAV Max Connections"),
-        "welcome_text": MessageLookupByLibrary.simpleMessage("いらっしゃいませ！")
+        "welcome_text": MessageLookupByLibrary.simpleMessage("いらっしゃいませ！"),
+        "download_save_failed": MessageLookupByLibrary.simpleMessage(
+            "保存に失敗しました。もう一度お試しください"),
+        "download_missing_count": m5
       };
 }

@@ -4543,6 +4543,27 @@ class L10n {
       args: [],
     );
   }
+  /// `Failed to save, please try again.`
+  String get download_save_failed {
+    return Intl.message(
+      'Failed to save, please try again.',
+      name: 'download_save_failed',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `{count} images missing, node connection failed`
+  String download_missing_count(Object count) {
+    return Intl.message(
+      '$count images missing, node connection failed',
+      name: 'download_missing_count',
+      desc: '',
+      args: [count],
+    );
+  }
+
+
 }
 
 class AppLocalizationDelegate extends LocalizationsDelegate<L10n> {
@@ -4574,4 +4595,3 @@ class AppLocalizationDelegate extends LocalizationsDelegate<L10n> {
     }
     return false;
   }
-}
