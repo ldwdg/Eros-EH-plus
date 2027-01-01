@@ -31,7 +31,9 @@ class CronetDioAdapter implements HttpClientAdapter {
       return _sendMultipart(options, cancelFuture);
     }
 
-    final request = http.Request(options.method, options.uri);
+    final _AbortState abort = _AbortState(options, cancelFuture);
+    final request = http.AbortableRequest(options.method, options.uri,
+        abortTrigger: abort.trigger.future);
     options.headers.forEach((k, v) {
       if (v != null) request.headers[k] = '$v';
     });
@@ -55,12 +57,8 @@ class CronetDioAdapter implements HttpClientAdapter {
       }
     }
 
-    final streamed = await _sendWithCancel(
-      () => _client.send(request),
-      options,
-      cancelFuture,
-    );
-    return _toResponseBody(streamed, cancelFuture);
+    final streamed = await abort.send(() => _client.send(request));
+    return _toResponseBody(streamed, abort);
   }
 
   Future<ResponseBody> _sendMultipart(
@@ -68,7 +66,9 @@ class CronetDioAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     final fd = options.data as FormData;
-    final mReq = http.MultipartRequest(options.method, options.uri);
+    final _AbortState abort = _AbortState(options, cancelFuture);
+    final mReq = http.AbortableMultipartRequest(options.method, options.uri,
+        abortTrigger: abort.trigger.future);
     options.headers.forEach((k, v) {
       if (v == null) return;
       // dio 在 _transformData 阶段已用 dio 自己的 boundary 算好
@@ -94,46 +94,15 @@ class CronetDioAdapter implements HttpClientAdapter {
         filename: f.value.filename,
       ));
     }
-    final streamed = await _sendWithCancel(
-      () => _client.send(mReq),
-      options,
-      cancelFuture,
-    );
-    return _toResponseBody(streamed, cancelFuture);
+    final streamed = await abort.send(() => _client.send(mReq));
+    return _toResponseBody(streamed, abort);
   }
 
-  Future<http.StreamedResponse> _sendWithCancel(
-    Future<http.StreamedResponse> Function() sendFn,
-    RequestOptions options,
-    Future<void>? cancelFuture,
-  ) async {
-    if (cancelFuture == null) {
-      return sendFn();
-    }
-
-    final cancelCompleter = Completer<http.StreamedResponse>();
-    cancelFuture.then((_) {
-      if (!cancelCompleter.isCompleted) {
-        cancelCompleter.completeError(
-          DioException(
-            requestOptions: options,
-            type: DioExceptionType.cancel,
-            error: 'Request cancelled',
-          ),
-        );
-      }
-    });
-
-    final sendFuture = sendFn();
-    return await Future.any<http.StreamedResponse>([
-      sendFuture,
-      cancelCompleter.future,
-    ]);
-  }
+  // _sendWithCancel 已由 _AbortState 取代：每个请求独立 abortTrigger，取消与超时共用。
 
   ResponseBody _toResponseBody(
     http.StreamedResponse streamed,
-    Future<void>? cancelFuture,
+    _AbortState abort,
   ) {
     final headers = <String, List<String>>{};
     streamed.headers.forEach((k, v) {
@@ -149,9 +118,16 @@ class CronetDioAdapter implements HttpClientAdapter {
       cancelOnError: true,
     );
 
-    cancelFuture?.then((_) {
+    // 下游取消（或 Dio 的接收空闲超时）→ 传回原始订阅并 abort 底层传输
+    abort.trigger.future.then((_) {
       subscription.cancel();
       if (!controller.isClosed) {
+        if (abort.userCancelled) {
+          controller.addError(DioException(
+            requestOptions: abort.options,
+            type: DioExceptionType.cancel,
+          ));
+        }
         controller.close();
       }
     });
@@ -168,5 +144,67 @@ class CronetDioAdapter implements HttpClientAdapter {
   @override
   void close({bool force = false}) {
     _client.close();
+  }
+}
+
+/// 每个请求独立的取消 / 响应头超时控制。
+/// 用户取消与「等待响应头超时」都通过同一个 abortTrigger 中止 Cronet 请求，
+/// 并保留最先触发的原因：用户取消立即退出；超时映射为可重试的 receiveTimeout。
+class _AbortState {
+  _AbortState(this.options, Future<void>? cancelFuture) {
+    cancelFuture?.then((_) {
+      _userCancelled = true;
+      _trigger();
+    });
+  }
+
+  final RequestOptions options;
+  final Completer<void> trigger = Completer<void>();
+  bool _userCancelled = false;
+  bool _headerTimedOut = false;
+  Timer? _headerTimer;
+
+  bool get userCancelled => _userCancelled;
+
+  void _trigger() {
+    if (!trigger.isCompleted) {
+      trigger.complete();
+    }
+  }
+
+  Future<http.StreamedResponse> send(
+      Future<http.StreamedResponse> Function() sendFn) async {
+    final Duration? headerTimeout = options.receiveTimeout;
+    if (headerTimeout != null && headerTimeout > Duration.zero) {
+      _headerTimer = Timer(headerTimeout, () {
+        if (!trigger.isCompleted) {
+          _headerTimedOut = true;
+          _trigger();
+        }
+      });
+    }
+    try {
+      final http.StreamedResponse response = await sendFn();
+      _headerTimer?.cancel();
+      return response;
+    } catch (e) {
+      _headerTimer?.cancel();
+      if (_userCancelled) {
+        throw DioException(
+          requestOptions: options,
+          type: DioExceptionType.cancel,
+          error: e,
+        );
+      }
+      if (_headerTimedOut) {
+        throw DioException(
+          requestOptions: options,
+          type: DioExceptionType.receiveTimeout,
+          error: e,
+          message: 'waiting response headers timed out',
+        );
+      }
+      rethrow;
+    }
   }
 }

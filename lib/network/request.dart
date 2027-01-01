@@ -318,7 +318,7 @@ Future<GalleryImage?> fetchImageInfoByApi(
 
   // 请求api
   final response = await postEhApi(reqJsonStr,
-      forceRefresh: refresh, bypassRateLimit: true);
+      forceRefresh: refresh, bypassRateLimit: true, cancelToken: cancelToken);
 
   logger.t('fetchImageInfoByApi: response $response');
 
@@ -1378,6 +1378,7 @@ Future<String> postEhApi(
   String data, {
   bool forceRefresh = true,
   bool bypassRateLimit = false,
+  CancelToken? cancelToken,
 }) async {
   const String url = '/api.php';
   DioHttpClient dioHttpClient = DioHttpClient(
@@ -1389,6 +1390,7 @@ Future<String> postEhApi(
     data: data,
     options: getCacheOptions(refresh: forceRefresh)
       ..extra = {'bypassRateLimit': bypassRateLimit},
+    cancelToken: cancelToken,
   );
   if (httpResponse.ok && httpResponse.data is String) {
     return httpResponse.data as String;
