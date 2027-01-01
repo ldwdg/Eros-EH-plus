@@ -276,8 +276,21 @@ class GallerySlotManager {
     return _activeGalleries.containsKey(gid);
   }
 
+  /// 限流全停闸门：为 true 时不启动任何候补/新画廊（手动继续才解除）
+  bool _rateLimitStopped = false;
+
+  void setRateLimitStopped(bool value) {
+    _rateLimitStopped = value;
+    loggerSimple.d('限流全停闸门: $value');
+  }
+
+  bool get isRateLimitStopped => _rateLimitStopped;
+
   // 私有方法：检查是否可以启动新画廊
   bool _canStartNewGallery() {
+    if (_rateLimitStopped) {
+      return false; // 限流全停：禁止候补启动
+    }
     final bool canStart = _activeGalleries.length < _maxConcurrentGalleries;
     loggerSimple.d(
         '检查是否可启动新画廊: $canStart, 当前活动数: ${_activeGalleries.length}, 最大允许: $_maxConcurrentGalleries');
@@ -355,6 +368,10 @@ class GallerySlotManager {
 
   // 私有方法：检查并启动下一个任务
   Future<void> _checkAndStartNext() async {
+    if (_rateLimitStopped) {
+      loggerSimple.d('限流全停中，跳过候补启动');
+      return;
+    }
     loggerSimple.d(
         '开始检查并启动下一个任务, 当前队列长度: ${_waitingQueue.length}, 活动画廊数: ${_activeGalleries.length}/${_maxConcurrentGalleries}');
     dumpState('启动检查前');

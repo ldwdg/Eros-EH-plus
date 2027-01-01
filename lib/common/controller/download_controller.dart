@@ -254,6 +254,8 @@ class DownloadController extends GetxController {
   /// 恢复任务
   Future<void> galleryTaskResume(int gid) async {
     logger.d('画廊任务恢复: gid=$gid');
+    // 明确的手动继续：解除限流全停闸门
+    gallerySlotManager.setRateLimitStopped(false);
     // 明确的手动继续：清除写失败标记（自动恢复不会清）
     dState.writeFailedTokens.remove(gid);
 
@@ -274,7 +276,8 @@ class DownloadController extends GetxController {
   /// 重下任务
   Future<void> galleryTaskRestart(int gid) async {
     loggerSimple.d('重启任务开始: gid=$gid');
-    // 明确的手动重下：清除写失败标记
+    // 明确的手动重下：解除限流全停闸门 + 清除写失败标记
+    gallerySlotManager.setRateLimitStopped(false);
     dState.writeFailedTokens.remove(gid);
 
     // 先尝试暂停正在进行的任务（如果有）
@@ -1434,6 +1437,8 @@ class DownloadController extends GetxController {
   }
 
   Future<void> _pauseAllForRateLimitImpl({required bool is509}) async {
+    // 同步：先关上候补启动闸门（随后每个 pause 的通知也不会启动候补）
+    gallerySlotManager.setRateLimitStopped(true);
     final List<GalleryTask> tasks = dState.galleryTasks
         .where((task) => task.status != TaskStatus.complete.value)
         .toList();
